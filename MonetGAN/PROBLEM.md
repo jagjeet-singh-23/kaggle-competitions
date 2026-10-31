@@ -1,0 +1,109 @@
+# I'm Something of a Painter Myself (GAN Getting Started)
+
+https://www.kaggle.com/competitions/gan-getting-started
+
+Photos ko Claude Monet ki painting jaisa banana. Kaggle ka GANs seekhne wala "Getting
+Started" competition. Isme koi prize ya medal nahi hai.
+
+## Status (2026-10-25)
+
+- Kaggle API ke hisaab se deadline **2026-06-30 17:15 UTC** thi, jo nikal chuki hai.
+  teamCount 0 hai aur leaderboard khaali hai. Baaki Getting Started competitions (Titanic
+  wagairah) 2030 tak badha diye gaye, yeh nahi badha. Late submission khulta hai ya nahi,
+  yeh competition page par dekhna padega.
+- Rules abhi accept nahi hue, isliye data download par 403 aata hai. Pehle
+  https://www.kaggle.com/competitions/gan-getting-started/rules par rules accept karo,
+  phir repo root se `./fetch_data.sh monet` chalao.
+- Isliye goal hai **GANs seekhna**, aur runs ko local MiFID (`mifid.py`) se aapas mein
+  compare karna.
+
+## Data
+
+| | count | size |
+|---|---|---|
+| `monet_jpg/` | 300 | 4.9 MB |
+| `photo_jpg/` | 7,038 | 98.1 MB |
+
+Sab 256x256 RGB JPEG hain. TFRecords (283 MB) mein yahi images dobara hain, isliye
+`fetch_data.sh` unhe nahi rakhta. `data` ek symlink hai jo
+`/Volumes/Extreme SSD/kaggle/MonetGAN/data` ki taraf jaata hai, aur `runs` bhi isi tarah.
+
+Data **unpaired** hai: kisi photo ki koi "sahi" Monet painting nahi hai. Isliye seedha
+supervised image-to-image (pix2pix) nahi chalega, aur CycleGAN (Zhu et al. 2017) lagta hai.
+
+## Submission aur metric
+
+Submission `images.zip` tha, jisme 7,000 se 10,000 Monet-style JPEG (256x256x3) hote the,
+aur yeh Kaggle notebook se submit hota tha. `generate.py` saari 7,038 photos convert
+karke yahi zip banata hai.
+
+Metric **MiFID** hai, aur score jitna kam ho utna behtar:
+
+- **FID**: fake aur asli Monet ke Inception features ki do Gaussian distributions ke
+  beech ki doori.
+- **d**: har fake image se uski sabse paas wali asli painting ka cosine distance, sab
+  fakes par average.
+- **MiFID** = FID / d_thr, jahan d_thr = d agar d < 0.1 hai (fakes training paintings ki
+  copy jaise lagte hain), warna 1. Yeh penalty training paintings ratne ki sazaa hai.
+
+Local MiFID Kaggle LB se seedha compare nahi hota, kyunki Kaggle ka real set hidden tha
+aur uska Inception TF wala tha. Yahan sirf 300 real images hain, isliye FID upar ki
+taraf biased rehta hai.
+
+## Files
+
+| file | kya karti hai | kisne likhi |
+|---|---|---|
+| `data.py` | images load karna, unpaired (photo, monet) jodiyan, flip + jitter | ready |
+| `model.py` | ResNet generator, 70x70 PatchGAN discriminator | **tum (TODO)** |
+| `train.py` | loop, Adam, LR decay, checkpoint/resume, samples, log | ready, sirf **`train_step()` TODO** |
+| `generate.py` | checkpoint se `images.zip` | ready |
+| `mifid.py` | local MiFID | ready |
+
+Har file mein `--selftest` hai. Commands `MonetGAN/` folder se chalao, aur venv repo root
+wala `.venv` hai (worktree mein venv nahi hota, isliye main checkout wala use karo).
+
+## Kaam ka order
+
+1. **Data**: rules accept karo, `./fetch_data.sh monet` chalao, phir `python3 data.py --selftest`.
+   Yeh real data ke counts (300 / 7,038) bhi check karta hai. SSD exFAT hai, toh macOS har
+   file ke saath `._*.jpg` sidecar likhta hai; `data.py` unhe skip karta hai.
+2. **model.py**: ResnetBlock -> Generator -> Discriminator, is order mein.
+   `python3 model.py --selftest` tab tak chalao jab tak "model selftest OK" na aaye. Selftest
+   shapes, Tanh range, skip connection aur paper ke exact parameter count (G 11,378,179,
+   D 2,764,737) check karta hai.
+3. **train_step()**: `python3 train.py --selftest`. Yeh pakadta hai: G ke step mein D
+   frozen nahi tha, D ke loss mein `.detach()` bhool gaye, `requires_grad` False reh gaya,
+   ya koi network update hi nahi hua.
+4. **Smoke run**: `python3 train.py --smoke`, jo 64x64 par 2 x 10 steps chalata hai. Phir
+   `runs/smoke/samples/` mein grid dekho: upar photos honi chahiye aur neeche output.
+5. **Baseline**: `python3 mifid.py --photos`, yaani bina badle photos ka score:
+   **117.47** (2026-10-25, ~1 min). Tumhare model ko yeh harana hai.
+6. **Full run**:
+   ```
+   caffeinate -ims ../guard.sh python3 -u train.py --name base
+   ```
+   M4 par ~1 it/s chalta hai (256px, batch 1, ~3.3 GB MPS memory, seedhe implementation
+   par naapa). 1,000 steps ka epoch ~17 min ka hai, aur default 30 epochs ~8.5 ghante,
+   yaani ek raat ka run. Pehli baar chhota run karna ho toh `--epochs 10 --decay-from 5`
+   do (~3 ghante). Power cut hone par wahi command dobara chalao, ckpt.pt se resume hoga.
+7. **Score**: `python3 generate.py --name base`, phir `python3 mifid.py runs/base/images.zip`.
+
+## Run kaise padhein
+
+GAN ke losses neeche jaakar ruk nahi jaate, balki oscillate karte hain, kyunki G aur D ek
+doosre ke khilaaf khel rahe hain. Isliye `samples/` numbers se zyada batate hain.
+
+- **D loss ~0 par chipak jaaye**: D jeet gaya hai aur G ko kaam ka gradient nahi milta.
+- **Har photo ka output ek jaisa dikhe**: mode collapse.
+- **cyc dheere-dheere girna chahiye**: agar nahi girta, toh content bach nahi raha.
+- **Colours ajeeb ho jaayein** (jaise sab neela): id loss ka weight dekho.
+
+## Aage ke experiments (ek baar mein ek, har baar MiFID ke saath)
+
+- **Image pool**: D ko 50 purani fake images ke buffer se train karo (paper yahi karta
+  hai). Isse D ke update kam jhatkedaar hote hain.
+- **DiffAugment**: D ke input par differentiable augmentation. 300 paintings bahut kam
+  hain, aur D unhe ratne lagta hai.
+- `LAMBDA_CYC`, `LAMBDA_ID` aur epochs/steps badal ke dekho.
+- Kaggle ke free GPU par training: wahan ki speed naap ke Mac (~1 it/s) se compare karo.

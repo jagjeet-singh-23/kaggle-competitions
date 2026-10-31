@@ -4,6 +4,11 @@
 # Run ./fetch_data.sh to pull it from Kaggle after accepting each competition's rules.
 data/
 
+# MonetGAN keeps its data and training runs on the external SSD. These are symlinks
+# to it, and `data/` only matches a real directory.
+MonetGAN/data
+MonetGAN/runs
+
 # Derived caches and outputs
 *.npy
 *.parquet
