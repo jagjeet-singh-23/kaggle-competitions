@@ -57,7 +57,7 @@ taraf biased rehta hai.
 | `data.py` | images load karna, unpaired (photo, monet) jodiyan, flip + jitter | ready |
 | `model.py` | ResNet generator, 70x70 PatchGAN discriminator | **tum (TODO)** |
 | `train.py` | loop, Adam, LR decay, checkpoint/resume, samples, log | ready, sirf **`train_step()` TODO** |
-| `generate.py` | checkpoint se `images.zip` | ready |
+| `generate.py` | checkpoint (ya `--epoch` se kisi epoch ka G_pm) se `images.zip` | ready |
 | `mifid.py` | local MiFID | ready |
 
 Har file mein `--selftest` hai. Commands `MonetGAN/` folder se chalao, aur venv repo root
@@ -88,6 +88,10 @@ wala `.venv` hai (worktree mein venv nahi hota, isliye main checkout wala use ka
    yaani ek raat ka run. Pehli baar chhota run karna ho toh `--epochs 10 --decay-from 5`
    do (~3 ghante). Power cut hone par wahi command dobara chalao, ckpt.pt se resume hoga.
 7. **Score**: `python3 generate.py --name base`, phir `python3 mifid.py runs/base/images.zip`.
+   Yeh aakhri state hai. Kisi aur epoch ke liye `--epoch 12` do: `runs/base/G_pm/e012.pt` se
+   `images_e012.zip` banega. Pehle run (2026-11-01) mein epoch 12 ka MiFID 153.66 tha, baseline
+   se bura, aur dekhne mein e006 usse saaf lagta tha. Isliye kai epochs score karke sabse
+   achha chuno.
 
 ## Run kaise padhein
 

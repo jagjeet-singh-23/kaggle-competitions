@@ -9,6 +9,8 @@ Outputs, runs/<name>/ mein (runs SSD ka symlink hai):
                       wahi command dobara chalao, wahin se resume hoga.
     log.csv           epoch, step, lr, G, D, adv, cyc, id, sec, steps_per_sec
     samples/eNNN.png  har epoch ke baad: upar 4 fixed photos, neeche unke Monet versions
+    G_pm/eNNN.pt      usi waqt ka G_pm (~45 MB). ckpt.pt sirf aakhri state rakhta hai, aur
+                      sabse achha epoch zaroori nahi aakhri ho: generate.py --epoch NNN
 
     python3 train.py --selftest
     python3 train.py --smoke                     # 64x64, 2 x 10 steps: end-to-end check
@@ -210,6 +212,7 @@ def main():
     device = "mps" if torch.backends.mps.is_available() else "cpu"
     out = RUNS / args.name
     (out / "samples").mkdir(parents=True, exist_ok=True)
+    (out / "G_pm").mkdir(exist_ok=True)
     nets = build()
     for net in nets.values():
         init_weights(net)
@@ -284,6 +287,9 @@ def main():
                     save(ckpt, nets, opts, epoch, step)
                     t_ckpt = time.time()
             samples(out / "samples" / f"e{epoch:03d}.png", nets["G_pm"], fixed)
+            # ckpt.pt iske baad likha jaata hai, toh yahan bijli gayi toh resume yeh
+            # epoch dobara chalayega aur adhoori file overwrite ho jaayegi.
+            torch.save(nets["G_pm"].state_dict(), out / "G_pm" / f"e{epoch:03d}.pt")
             epoch, step = epoch + 1, 0
             save(ckpt, nets, opts, epoch, step)
             t_ckpt = time.time()
