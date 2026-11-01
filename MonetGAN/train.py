@@ -15,6 +15,7 @@ Outputs, runs/<name>/ mein (runs SSD ka symlink hai):
     python3 train.py --selftest
     python3 train.py --smoke                     # 64x64, 2 x 10 steps: end-to-end check
     caffeinate -ims ../guard.sh python3 -u train.py --name base
+    caffeinate -ims ../guard.sh python3 -u train.py --name pool --pool 50   # pool.py
 """
 
 import argparse
@@ -29,6 +30,7 @@ import torch
 import torch.nn.functional as F
 from data import Unpaired, images, load, resize
 from model import Discriminator, Generator, init_weights
+from pool import ImagePool
 from torch.types import Number
 from torch.utils.data import DataLoader
 from torchvision.utils import save_image
@@ -92,8 +94,10 @@ def train_step(
     monet: torch.Tensor,
     nets: dict[str, torch.nn.Module],
     opts: dict[str, torch.optim.Adam],
+    pools: dict[str, ImagePool],
 ) -> dict[str, Number]:
     """Ek CycleGAN update. photo, monet: [B, 3, H, W] in [-1, 1], aapas mein unpaired.
+    pools: {"monet": fake Monets ka pool (D_m ke liye), "photo": fake photos ka (D_p)}.
     Return: {"G", "D", "adv", "cyc", "id"} -> python floats (loss.item()), log.csv ke liye.
     Dhyan rahe: step 1 mein set_requires_grad([D_m, D_p], False), aur step 2 se pehle True.
     Warna loss_G ka gradient D ke weights mein bhi jaata hai.
@@ -142,6 +146,10 @@ def train_step(
     #    G ko D ka loss kam karne wala gradient milta,
     #    yaani "fakes ko aur fake dikhao", jo G ke kaam ka bilkul ulta hai.
     #    .detach() ka asli kaam yeh hai: D ke step mein fakes ko sirf data bana dena.
+    #
+    # TODO(pool): D ko step 1 ki fakes seedhe mat do, pehle unhe pool se guzaaro, aur D ko
+    #    pool ka jawab dikhao. Fake Monets pools["monet"] mein, fake photos pools["photo"]
+    #    mein. --pool 0 par pool input waisa hi lautata hai, toh tab base run jaisa hi chalega.
 
     set_requires_grad([D_m, D_p], True)
     opts["D"].zero_grad()
@@ -198,6 +206,9 @@ def main():
     ap.add_argument("--decay-from", type=int, default=DECAY_FROM)
     ap.add_argument("--steps", type=int, default=STEPS)
     ap.add_argument("--size", type=int, default=256)
+    ap.add_argument(
+        "--pool", type=int, default=0, help="image pool size, paper 50; 0 = band"
+    )
     ap.add_argument("--smoke", action="store_true")
     args = ap.parse_args()
     if args.smoke:
@@ -218,6 +229,8 @@ def main():
         init_weights(net)
         net.to(device)
     opts = optimizers(nets)
+    # ckpt.pt mein nahi jaate: resume ke baad khaali shuru hote hain (pool.py dekho)
+    pools = {"monet": ImagePool(args.pool), "photo": ImagePool(args.pool)}
 
     ckpt, epoch, step = out / "ckpt.pt", 0, 0
     if ckpt.exists():
@@ -257,7 +270,7 @@ def main():
                     g["lr"] = lr
             while step < args.steps:
                 photo, monet = (t.to(device) for t in next(batches))
-                losses = train_step(photo, monet, nets, opts)
+                losses = train_step(photo, monet, nets, opts, pools)
                 for k in LOSSES:
                     sums[k] += losses[k]
                 n, step = n + 1, step + 1
@@ -315,9 +328,35 @@ def selftest():
             lambda p, k=k: hits.__setitem__(k, hits[k] + 1)
         )
 
+    class SpyPool(ImagePool):
+        """Asli ImagePool ki jagah: ginta hai kitni baar pucha gaya, aur nayi storage
+        mein copy lautata hai taaki pata chale D ko yahi jawab dikha ya nahi."""
+
+        def __init__(self):
+            super().__init__(0)
+            self.calls, self.ptrs = 0, []
+
+        def query(self, fakes):
+            self.calls += 1
+            out = fakes.detach().clone()
+            self.ptrs.append(out.data_ptr())
+            return out
+
+    spies = {"monet": SpyPool(), "photo": SpyPool()}
+    pools: dict[str, ImagePool] = dict(spies)
+    # D ke input ki storage note karo. .detach() storage share karta hai, toh pool ka jawab
+    # detach hokar bhi D tak pahuncha toh pointer match karega.
+    d_inputs: dict[str, set[int]] = {"D_m": set(), "D_p": set()}
+
+    def note_input(k):
+        return lambda m, args: d_inputs[k].add(args[0].data_ptr())
+
+    for k in d_inputs:
+        nets[k].register_forward_pre_hook(note_input(k))
+
     photo, monet = torch.rand(2, 3, 64, 64) * 2 - 1, torch.rand(2, 3, 64, 64) * 2 - 1
     try:
-        out = train_step(photo, monet, nets, opts)
+        out = train_step(photo, monet, nets, opts, pools)
     except RuntimeError as e:
         if "second time" in str(e) or "inplace operation" in str(e):
             raise AssertionError(
@@ -349,6 +388,14 @@ def selftest():
         assert (
             hits[k] == 1
         ), f"{k} ko {hits[k]} backward se gradient mila, 1 chahiye -- D ke loss mein fake .detach() kiya?"
+    for name, d in (("monet", "D_m"), ("photo", "D_p")):
+        pool = spies[name]
+        assert (
+            pool.calls == 1
+        ), f'pools["{name}"].query {pool.calls} baar chala, ek step mein 1 baar chahiye (TODO(pool))'
+        assert (
+            pool.ptrs[0] in d_inputs[d]
+        ), f'{d} ko pools["{name}"] ka jawab nahi dikha -- query ka return value D ke loss mein gaya?'
     print("train selftest OK")
 
 

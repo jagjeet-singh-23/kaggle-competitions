@@ -16,6 +16,11 @@ Started" competition. Isme koi prize ya medal nahi hai.
   phir repo root se `./fetch_data.sh monet` chalao.
 - Isliye goal hai **GANs seekhna**, aur runs ko local MiFID (`mifid.py`) se aapas mein
   compare karna.
+- 2026-11-01 ko submit try kiya (`submit/`). Kernel chala aur `images.zip` bana, lekin
+  `kaggle competitions submit` par 400 aaya: "PostProcessorKernelId is no longer
+  supported; use RerunOverrideKernelId instead." Ye Kaggle ki taraf ki dikkat hai, kyunki
+  competition ka scoring kernel purane system par hai. Notebook page ke Submit button se
+  bhi yahi error aaya. Matlab submit abhi band hai, aur local MiFID hi hamara score hai.
 
 ## Data
 
@@ -59,6 +64,8 @@ taraf biased rehta hai.
 | `train.py` | loop, Adam, LR decay, checkpoint/resume, samples, log | ready, sirf **`train_step()` TODO** |
 | `generate.py` | checkpoint (ya `--epoch` se kisi epoch ka G_pm) se `images.zip` | ready |
 | `mifid.py` | local MiFID | ready |
+| `submit/` | Kaggle kernel: private dataset `jagjeetsingh23/monetgan-weights` (e028.pt, model.py, data.py) se `images.zip` | ready |
+| `pool.py` | image pool (pehla experiment) | **tum: `ImagePool.query` + `train_step` mein `TODO(pool)`** |
 
 Har file mein `--selftest` hai. Commands `MonetGAN/` folder se chalao, aur venv repo root
 wala `.venv` hai (worktree mein venv nahi hota, isliye main checkout wala use karo).
@@ -103,10 +110,33 @@ doosre ke khilaaf khel rahe hain. Isliye `samples/` numbers se zyada batate hain
 - **cyc dheere-dheere girna chahiye**: agar nahi girta, toh content bach nahi raha.
 - **Colours ajeeb ho jaayein** (jaise sab neela): id loss ka weight dekho.
 
+## Results
+
+**`base`** (2026-11-01): 30 epochs x 1,000 steps, decay epoch 15 se, image pool nahi.
+
+| epoch | 12 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 |
+|---|---|---|---|---|---|---|---|---|---|
+| MiFID | 153.66 | 112.75 | 121.92 | 117.46 | 114.43 | 116.87 | 118.99 | **107.52** | 117.21 |
+
+- Baseline (bina badli photos) 117.47 hai. Sabse achha e028 raha, aur aakhri 8 epochs
+  ka average ~115.9 hai.
+- LR ~1e-5 par bhi lagaatar epochs 5-10 points uchhalte hain, jabki `cyc` har epoch
+  girta raha. Ek epoch ka score noisy hai, isliye kai epochs score karo.
+- Samples: roshni wali landscapes achhi bani. Andheri ya raat ki photos speckle noise
+  se bhar jaati hain. Saaf aasmaan aur shehar mein checkerboard grid dikhta hai.
+
 ## Aage ke experiments (ek baar mein ek, har baar MiFID ke saath)
 
-- **Image pool**: D ko 50 purani fake images ke buffer se train karo (paper yahi karta
-  hai). Isse D ke update kam jhatkedaar hote hain.
+- **Image pool** (`pool.py`, abhi chal raha): D ko 50 purani fake images ke buffer se
+  train karo (paper yahi karta hai). Isse D ke update kam jhatkedaar hone chahiye, aur
+  epoch-to-epoch MiFID ka uchhal kam hona chahiye.
+  1. `ImagePool.query` likho, phir `python3 pool.py --selftest`.
+  2. `train_step` mein `TODO(pool)`, phir `python3 train.py --selftest`.
+  3. `python3 train.py --smoke --pool 3`.
+  4. `caffeinate -ims ../guard.sh python3 -u train.py --name pool --pool 50`, baaki sab
+     `base` jaisa, taaki farq sirf pool ka ho.
+  5. Epoch 22-29 score karo, aur `base` se min, average aur uchhal compare karo.
+- **Checkerboard**: `model.py` mein ConvTranspose2d ki jagah Upsample + Conv2d.
 - **DiffAugment**: D ke input par differentiable augmentation. 300 paintings bahut kam
   hain, aur D unhe ratne lagta hai.
 - `LAMBDA_CYC`, `LAMBDA_ID` aur epochs/steps badal ke dekho.
