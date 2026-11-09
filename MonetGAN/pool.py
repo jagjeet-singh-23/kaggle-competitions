@@ -63,7 +63,7 @@ class ImagePool:
             # pool is closed, return incoming
             return detached
         return torch.cat(
-            [self._push(fake.unsqueeze(dim=0)) for fake in detached.clone()], dim=0
+            [self._push(fake.unsqueeze(dim=0).clone()) for fake in detached], dim=0
         )
 
     def _push(self, fake: torch.Tensor) -> torch.Tensor:
@@ -88,13 +88,10 @@ class ImagePool:
             return img
 
         chosen_image_idx, chosen_image = self._select_for_eviction(img)
-        if chosen_image_idx is not None:
-            self._update_pool(chosen_image_idx, img)
+        self._update_pool(chosen_image_idx, img)
         return chosen_image
 
-    def _select_for_eviction(
-        self, fake: torch.Tensor
-    ) -> tuple[int | None, torch.Tensor]:
+    def _select_for_eviction(self, fake: torch.Tensor) -> tuple[int, torch.Tensor]:
         imgs_with_indices = [(idx, img) for idx, img in enumerate(self.images)]
         return _make_random_selection(sequence=imgs_with_indices)
 
