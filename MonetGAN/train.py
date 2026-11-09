@@ -1,16 +1,16 @@
-"""CycleGAN training, photo <-> Monet, Mac mini ke MPS par.
+"""CycleGAN training, photo <-> Monet, on the Mac mini's MPS.
 
-Loop, optimizers, LR schedule, checkpoints aur samples ready hain. Tumhara kaam
-train_step() hai, jo GAN ka asli dil hai. Pehle model.py poora karo.
+The loop, optimizers, LR schedule, checkpoints and samples are ready. Your part is
+train_step(), the actual heart of the GAN. Finish model.py first.
 
-Outputs, runs/<name>/ mein (runs SSD ka symlink hai):
-    ckpt.pt           chaaron networks, optimizers, epoch aur step. Har CKPT_MIN minute aur
-                      har epoch ke end mein atomically likha jaata hai. Power cut ke baad
-                      wahi command dobara chalao, wahin se resume hoga.
+Outputs, in runs/<name>/ (runs is a symlink to the SSD):
+    ckpt.pt           all four networks, the optimizers, epoch and step. Written atomically
+                      every CKPT_MIN minutes and at the end of every epoch. After a power
+                      cut, run the same command again and it resumes from there.
     log.csv           epoch, step, lr, G, D, adv, cyc, id, sec, steps_per_sec
-    samples/eNNN.png  har epoch ke baad: upar 4 fixed photos, neeche unke Monet versions
-    G_pm/eNNN.pt      usi waqt ka G_pm (~45 MB). ckpt.pt sirf aakhri state rakhta hai, aur
-                      sabse achha epoch zaroori nahi aakhri ho: generate.py --epoch NNN
+    samples/eNNN.png  after each epoch: 4 fixed photos on top, their Monet versions below
+    G_pm/eNNN.pt      G_pm at that point (~45 MB). ckpt.pt only keeps the latest state,
+                      and the best epoch is not necessarily the last: generate.py --epoch NNN
 
     python3 train.py --selftest
     python3 train.py --smoke                     # 64x64, 2 x 10 steps: end-to-end check
@@ -40,7 +40,7 @@ EPOCHS, DECAY_FROM, STEPS = (
     30,
     15,
     1000,
-)  # epoch = STEPS photos; DECAY_FROM ke baad LR linearly 0 tak
+)  # epoch = STEPS photos; LR goes linearly to 0 after DECAY_FROM
 LR, BETAS = 2e-4, (0.5, 0.999)
 LAMBDA_CYC, LAMBDA_ID = 10.0, 0.5
 CKPT_MIN, LOG_EVERY = 10, 100
@@ -48,8 +48,8 @@ LOSSES = ("G", "D", "adv", "cyc", "id")
 
 
 def build(ch=64, n_blocks=9) -> dict[str, torch.nn.Module]:
-    """G_pm: photo -> Monet, G_mp: Monet -> photo. D_m: Monet asli hai ya G_pm ki banayi,
-    D_p: photo ke liye wahi."""
+    """G_pm: photo -> Monet, G_mp: Monet -> photo. D_m: is a Monet real or made by G_pm;
+    D_p: the same for photos."""
     return {
         "G_pm": Generator(ch, n_blocks),
         "G_mp": Generator(ch, n_blocks),
@@ -59,7 +59,8 @@ def build(ch=64, n_blocks=9) -> dict[str, torch.nn.Module]:
 
 
 def optimizers(nets) -> dict[str, torch.optim.Adam]:
-    """Dono generators ka ek Adam, dono discriminators ka ek, jaise original code mein."""
+    """One Adam for both generators and one for both discriminators, as in the original
+    code."""
     g = list(nets["G_pm"].parameters()) + list(nets["G_mp"].parameters())
     d = list(nets["D_m"].parameters()) + list(nets["D_p"].parameters())
     return {
@@ -69,7 +70,7 @@ def optimizers(nets) -> dict[str, torch.optim.Adam]:
 
 
 def set_requires_grad(nets: list[torch.nn.Module], flag: bool):
-    """False karne par backward() in networks ke weights ke liye gradient nahi banata."""
+    """With False, backward() computes no gradients for these networks' weights."""
     for net in nets:
         for p in net.parameters():
             p.requires_grad_(flag)
@@ -96,19 +97,21 @@ def train_step(
     opts: dict[str, torch.optim.Adam],
     pools: dict[str, ImagePool],
 ) -> dict[str, Number]:
-    """Ek CycleGAN update. photo, monet: [B, 3, H, W] in [-1, 1], aapas mein unpaired.
-    pools: {"monet": fake Monets ka pool (D_m ke liye), "photo": fake photos ka (D_p)}.
-    Return: {"G", "D", "adv", "cyc", "id"} -> python floats (loss.item()), log.csv ke liye.
-    Dhyan rahe: step 1 mein set_requires_grad([D_m, D_p], False), aur step 2 se pehle True.
-    Warna loss_G ka gradient D ke weights mein bhi jaata hai.
+    """One CycleGAN update. photo, monet: [B, 3, H, W] in [-1, 1], unpaired with each other.
+    pools: {"monet": pool of fake Monets (for D_m), "photo": pool of fake photos (for D_p)}.
+    Returns: {"G", "D", "adv", "cyc", "id"} -> python floats (loss.item()), for log.csv.
+    Remember: set_requires_grad([D_m, D_p], False) in step 1, and True again before step 2.
+    Otherwise loss_G's gradient also flows into D's weights.
     """
-    # 1. Generators (D frozen). Teen losses:
-    #    adv  G_pm(photo) ko D_m "asli" (target 1) bole, aur G_mp(monet) ko D_p.
-    #    cyc  photo -> Monet -> photo wapas wahi photo ho (L1), aur monet -> photo -> monet bhi.
-    #         Iske bina G_pm photo ko koi bhi Monet jaisi image bana sakta hai jiska photo se
-    #         koi lena-dena na ho. Unpaired data mein yahi content bachata hai.
-    #    id   G_pm ko asli Monet do toh woh use mat badle (L1), G_mp ko photo do toh woh bhi
-    #         nahi. Isse colours bhatakte nahi.
+    # 1. Generators (D frozen). Three losses:
+    #    adv  D_m should call G_pm(photo) "real" (target 1), and D_p should call G_mp(monet)
+    #         real.
+    #    cyc  photo -> Monet -> photo should give back the same photo (L1), and
+    #         monet -> photo -> monet too. Without it, G_pm could turn a photo into any
+    #         Monet-like image unrelated to the photo. With unpaired data, this is what
+    #         keeps the content.
+    #    id   Given a real Monet, G_pm should leave it unchanged (L1), and G_mp should do
+    #         the same for a photo. This keeps the colours from drifting.
     #    loss_G = adv + LAMBDA_CYC * cyc + LAMBDA_ID * LAMBDA_CYC * id
 
     G_pm, G_mp, D_m, D_p = nets["G_pm"], nets["G_mp"], nets["D_m"], nets["D_p"]
@@ -134,22 +137,23 @@ def train_step(
     loss_G.backward()
     opts["G"].step()
 
-    # 2. Discriminators. D_m ko asli monet par 1 aur G_pm(photo) par 0 sikhao (MSE), aur D_p
-    #    ko photo / G_mp(monet) par wahi. Har D ka loss 0.5 se multiply karo (D ko G se thoda
-    #    dheere seekhne do). Step 1 ki fake images dobara use karo, lekin .detach() karke.
-    #    Socho: detach ke bina loss_D.backward() kahan tak gradient bhejega?
-    #    Answer: "backward through the graph a second time" error aaega since
-    #    detach ke bina loss_D ka gradient fake_monet se hote hue G ke weights tak jaata.
-    #    Graph free ho chuka hai, isliye error aata hai.
-    #    Lekin agar graph bacha hota (retain_graph=True),
-    #    toh error nahi aata aur bug chupchap chal jaata.
-    #    G ko D ka loss kam karne wala gradient milta,
-    #    yaani "fakes ko aur fake dikhao", jo G ke kaam ka bilkul ulta hai.
-    #    .detach() ka asli kaam yeh hai: D ke step mein fakes ko sirf data bana dena.
+    # 2. Discriminators. Teach D_m 1 on a real monet and 0 on G_pm(photo) (MSE), and D_p
+    #    the same on photo / G_mp(monet). Multiply each D's loss by 0.5 (let D learn a
+    #    little slower than G). Reuse the fake images from step 1, but .detach()ed.
+    #    Think: without detach, how far back does loss_D.backward() send gradients?
+    #    Answer: you get a "backward through the graph a second time" error, since
+    #    without detach loss_D's gradient would go through fake_monet into G's weights.
+    #    The graph has already been freed, which is why the error appears.
+    #    But if the graph were still there (retain_graph=True),
+    #    there would be no error and the bug would run silently.
+    #    G would get a gradient that lowers D's loss,
+    #    i.e. "make the fakes look more fake", the exact opposite of G's job.
+    #    The real job of .detach() is this: in D's step, turn the fakes into plain data.
     #
-    # TODO(pool): D ko step 1 ki fakes seedhe mat do, pehle unhe pool se guzaaro, aur D ko
-    #    pool ka jawab dikhao. Fake Monets pools["monet"] mein, fake photos pools["photo"]
-    #    mein. --pool 0 par pool input waisa hi lautata hai, toh tab base run jaisa hi chalega.
+    # TODO(pool): Don't give D the fakes from step 1 directly. Pass them through the pool
+    #    first, and show D the pool's answer. Fake Monets go into pools["monet"], fake
+    #    photos into pools["photo"]. With --pool 0 the pool returns its input unchanged,
+    #    so the run then behaves exactly like base.
 
     set_requires_grad([D_m, D_p], True)
     opts["D"].zero_grad()
@@ -171,7 +175,8 @@ def train_step(
 
 
 def lr_at(epoch, epochs, decay_from):
-    """Paper ka schedule: pehle constant, phir DECAY_FROM se last epoch tak linearly ~0."""
+    """The paper's schedule: constant at first, then linear from DECAY_FROM down to ~0 at
+    the last epoch."""
     return LR * min(1.0, (epochs - epoch) / max(1, epochs - decay_from))
 
 
@@ -191,7 +196,7 @@ def save(path, nets, opts, epoch, step):
         },
         tmp,
     )
-    os.replace(tmp, path)  # beech mein bijli gayi toh purana ckpt.pt salamat rahega
+    os.replace(tmp, path)  # if the power goes out midway, the old ckpt.pt survives
 
 
 @torch.no_grad()
@@ -207,7 +212,7 @@ def main():
     ap.add_argument("--steps", type=int, default=STEPS)
     ap.add_argument("--size", type=int, default=256)
     ap.add_argument(
-        "--pool", type=int, default=0, help="image pool size, paper 50; 0 = band"
+        "--pool", type=int, default=0, help="image pool size (paper: 50); 0 = off"
     )
     ap.add_argument("--smoke", action="store_true")
     args = ap.parse_args()
@@ -229,7 +234,7 @@ def main():
         init_weights(net)
         net.to(device)
     opts = optimizers(nets)
-    # ckpt.pt mein nahi jaate: resume ke baad khaali shuru hote hain (pool.py dekho)
+    # Not saved in ckpt.pt: they start empty after a resume (see pool.py)
     pools = {"monet": ImagePool(args.pool), "photo": ImagePool(args.pool)}
 
     ckpt, epoch, step = out / "ckpt.pt", 0, 0
@@ -294,14 +299,14 @@ def main():
                         flush=True,
                     )
                     if not all(math.isfinite(sums[k]) for k in LOSSES):
-                        sys.exit("loss NaN/inf ho gaya -- training rok di")
+                        sys.exit("loss became NaN/inf -- stopping training")
                     sums, n, t_log = dict.fromkeys(LOSSES, 0.0), 0, now
                 if time.time() - t_ckpt > CKPT_MIN * 60:
                     save(ckpt, nets, opts, epoch, step)
                     t_ckpt = time.time()
             samples(out / "samples" / f"e{epoch:03d}.png", nets["G_pm"], fixed)
-            # ckpt.pt iske baad likha jaata hai, toh yahan bijli gayi toh resume yeh
-            # epoch dobara chalayega aur adhoori file overwrite ho jaayegi.
+            # ckpt.pt is written after this, so if the power goes out here, the resume
+            # reruns this epoch and overwrites the partial file.
             torch.save(nets["G_pm"].state_dict(), out / "G_pm" / f"e{epoch:03d}.pt")
             epoch, step = epoch + 1, 0
             save(ckpt, nets, opts, epoch, step)
@@ -310,7 +315,8 @@ def main():
 
 
 def selftest():
-    """Chhote networks (ch=8, 2 blocks) aur 64x64 random images par ek train_step, CPU par."""
+    """One train_step on CPU, with small networks (ch=8, 2 blocks) and 64x64 random
+    images."""
     torch.manual_seed(0)
     nets = build(ch=8, n_blocks=2)
     for net in nets.values():
@@ -320,8 +326,8 @@ def selftest():
         k: [p.detach().clone() for p in net.parameters()] for k, net in nets.items()
     }
 
-    # Ek train_step mein har parameter ka gradient theek ek backward se aana chahiye:
-    # G ka loss_G se, D ka loss_D se. Do baar aaya matlab detach ya requires_grad chhoot gaya.
+    # In one train_step every parameter's gradient should come from exactly one backward:
+    # G's from loss_G, D's from loss_D. Two means a detach or requires_grad was missed.
     hits = {k: 0 for k in nets}
     for k, net in nets.items():
         next(net.parameters()).register_post_accumulate_grad_hook(
@@ -329,8 +335,8 @@ def selftest():
         )
 
     class SpyPool(ImagePool):
-        """Asli ImagePool ki jagah: ginta hai kitni baar pucha gaya, aur nayi storage
-        mein copy lautata hai taaki pata chale D ko yahi jawab dikha ya nahi."""
+        """Stands in for the real ImagePool: counts how often it is queried, and returns
+        a copy in new storage so we can tell whether D was shown this answer."""
 
         def __init__(self):
             super().__init__(0)
@@ -344,8 +350,8 @@ def selftest():
 
     spies = {"monet": SpyPool(), "photo": SpyPool()}
     pools: dict[str, ImagePool] = dict(spies)
-    # D ke input ki storage note karo. .detach() storage share karta hai, toh pool ka jawab
-    # detach hokar bhi D tak pahuncha toh pointer match karega.
+    # Record the storage of D's input. .detach() shares storage, so if the pool's answer
+    # reaches D, even after another detach, the pointer will match.
     d_inputs: dict[str, set[int]] = {"D_m": set(), "D_p": set()}
 
     def note_input(k):
@@ -360,42 +366,42 @@ def selftest():
     except RuntimeError as e:
         if "second time" in str(e) or "inplace operation" in str(e):
             raise AssertionError(
-                "loss_D.backward() generators ke graph mein ghus gaya -- D ke loss "
-                "mein fake images .detach() kiye?"
+                "loss_D.backward() went into the generators' graph -- did you "
+                ".detach() the fake images in D's loss?"
             ) from e
         raise
     assert isinstance(out, dict) and set(LOSSES) <= set(
         out
-    ), f"keys chahiye {LOSSES}, mile {out!r}"
+    ), f"expected keys {LOSSES}, got {out!r}"
     for k in LOSSES:
         assert isinstance(out[k], float) and math.isfinite(
             out[k]
-        ), f"{k} = {out[k]!r}: finite float chahiye (.item())"
+        ), f"{k} = {out[k]!r}: expected a finite float (.item())"
     assert out["cyc"] > 0 and out["id"] > 0 and out["adv"] > 0
 
     for k, net in nets.items():
         assert any(
             not torch.equal(a, p) for a, p in zip(before[k], net.parameters())
-        ), f"{k} ke weights update nahi hue"
+        ), f"{k}'s weights were not updated"
     assert all(
         p.requires_grad for net in nets.values() for p in net.parameters()
-    ), "kisi network ka requires_grad False reh gaya -- agle step mein woh seekhega nahi"
+    ), "a network's requires_grad was left False -- it won't learn in the next step"
     for k in ("D_m", "D_p"):
         assert (
             hits[k] == 1
-        ), f"{k} ko {hits[k]} backward se gradient mila, 1 chahiye -- G ke step mein D frozen tha?"
+        ), f"{k} got gradients from {hits[k]} backward passes, expected 1 -- was D frozen in G's step?"
     for k in ("G_pm", "G_mp"):
         assert (
             hits[k] == 1
-        ), f"{k} ko {hits[k]} backward se gradient mila, 1 chahiye -- D ke loss mein fake .detach() kiya?"
+        ), f"{k} got gradients from {hits[k]} backward passes, expected 1 -- was the fake .detach()ed in D's loss?"
     for name, d in (("monet", "D_m"), ("photo", "D_p")):
         pool = spies[name]
         assert (
             pool.calls == 1
-        ), f'pools["{name}"].query {pool.calls} baar chala, ek step mein 1 baar chahiye (TODO(pool))'
+        ), f'pools["{name}"].query ran {pool.calls} times, expected once per step (TODO(pool))'
         assert (
             pool.ptrs[0] in d_inputs[d]
-        ), f'{d} ko pools["{name}"] ka jawab nahi dikha -- query ka return value D ke loss mein gaya?'
+        ), f'{d} was not shown the answer from pools["{name}"] -- did the return value of query go into the D loss?'
     print("train selftest OK")
 
 

@@ -1,19 +1,20 @@
-"""Local MiFID: images.zip ki paintings vs 300 asli Monet. Kam = behtar.
+"""Local MiFID: the paintings in images.zip vs the 300 real Monets. Lower is better.
 
-MiFID = FID / d_thr. FID batata hai ki fake aur asli images ke Inception features ki
-distributions kitni door hain. d = har fake ki sabse paas wali asli image se cosine
-distance, sab fakes ka average. Agar d < 0.1 (fakes asli paintings ki copy jaise lagte
-hain), toh d_thr = d aur score badh jaata hai; warna d_thr = 1 aur MiFID = FID.
+MiFID = FID / d_thr. FID measures how far apart the distributions of the Inception
+features of the fake and the real images are. d = the cosine distance from each fake to
+its nearest real image, averaged over all fakes. If d < 0.1 (the fakes look like copies
+of real paintings), then d_thr = d and the score goes up; otherwise d_thr = 1 and
+MiFID = FID.
 
-Yeh number Kaggle LB se seedha compare nahi hoga: Kaggle ka real set hidden tha aur
-uska Inception TF wala tha, aur yahan sirf 300 real images hain, jisse FID upar ki taraf
-biased hai. Apne runs ko aapas mein compare karne ke liye kaafi hai.
-Inception MPS par chalta hai (M4 par ~106 img/s vs CPU ~12, features 1.6e-5 tak same),
-lekin MiFID ka float64 hisaab CPU par, kyunki MPS float64 nahi karta. Pehli baar
-Inception weights (~90 MB) download hote hain.
+This number is not directly comparable with the Kaggle LB: Kaggle's real set was hidden
+and it used the TF Inception, and here there are only 300 real images, which biases FID
+upwards. It is good enough for comparing our own runs with each other.
+Inception runs on MPS (~106 img/s on the M4 vs ~12 on CPU, features equal to within
+1.6e-5), but the float64 MiFID math runs on CPU, because MPS has no float64. The first
+run downloads the Inception weights (~90 MB).
 
     python3 mifid.py runs/base/images.zip
-    python3 mifid.py --photos        # bina badle photos ka score: yeh baseline harana hai
+    python3 mifid.py --photos        # score of the unchanged photos: the baseline to beat
 """
 import sys
 import zipfile
@@ -31,7 +32,7 @@ DEVICE = "mps" if torch.backends.mps.is_available() else "cpu"
 
 
 class Inception(nn.Module):
-    """FID wala Inception (2048 features) DEVICE par; features CPU par lautata hai."""
+    """The FID Inception (2048 features) on DEVICE; returns the features on the CPU."""
 
     def __init__(self):
         super().__init__()
@@ -56,14 +57,14 @@ def from_zip(path):
     with zipfile.ZipFile(path) as z:
         names = [n for n in z.namelist() if n.lower().endswith((".jpg", ".jpeg", ".png"))]
         if not 7000 <= len(names) <= 10000:
-            print(f"warning: {len(names)} images; Kaggle 7,000-10,000 maangta tha")
+            print(f"warning: {len(names)} images; Kaggle asked for 7,000-10,000")
         for n in names:
             yield decode_image(torch.frombuffer(bytearray(z.read(n)), dtype=torch.uint8), ImageReadMode.RGB)
 
 
 @torch.no_grad()
 def score(fakes):
-    """fakes: uint8 [3, 256, 256] images ka iterable."""
+    """fakes: an iterable of uint8 [3, 256, 256] images."""
     m = MemorizationInformedFrechetInceptionDistance(feature=Inception())
     for b in chunks(decode_image(str(p), ImageReadMode.RGB) for p in images("monet")):
         m.update(b, real=True)

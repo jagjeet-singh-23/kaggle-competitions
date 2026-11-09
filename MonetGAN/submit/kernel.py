@@ -1,11 +1,11 @@
 """MonetGAN submission kernel (Kaggle code competition gan-getting-started).
 
-base run ke e028 G_pm (local MiFID 107.52) se competition ki saari photos ko Monet banao
-aur /kaggle/working/images.zip likho. Weights, model.py aur data.py private dataset
-jagjeetsingh23/monetgan-weights se aate hain (dataset/ folder dekho). Loop generate.py
-jaisa hi hai.
+Turns all the competition photos into Monets with the base run's e028 G_pm (local MiFID
+107.52) and writes /kaggle/working/images.zip. The weights, model.py and data.py come
+from the private dataset jagjeetsingh23/monetgan-weights. The loop is the same as in
+generate.py.
 
-Local check ke liye KAGGLE_INPUT aur KAGGLE_WORKING env se paths badal sakte ho.
+For a local check, override the paths with the KAGGLE_INPUT and KAGGLE_WORKING env vars.
 """
 
 import os
@@ -21,7 +21,7 @@ WORKING = Path(os.environ.get("KAGGLE_WORKING", "/kaggle/working"))
 WEIGHTS = "e028.pt"
 BATCH = 16
 
-# Kaggle mount ka exact folder naam badalta rehta hai, toh dhundh lo.
+# The exact folder names of Kaggle's mounts keep changing, so search for them.
 weights = next(INPUT.rglob(WEIGHTS))
 photo_dir = next(p for p in INPUT.rglob("photo_jpg") if p.is_dir())
 os.environ["MONET_DATA"] = str(photo_dir.parent)
@@ -36,7 +36,7 @@ g.load_state_dict(torch.load(weights, map_location=device, weights_only=True))
 
 photos = images("photo")
 dest = WORKING / "images.zip"
-# ZIP_STORED: JPEG pehle se compressed hai
+# ZIP_STORED: JPEGs are already compressed
 with torch.no_grad(), zipfile.ZipFile(dest, "w", zipfile.ZIP_STORED) as z:
     for i in range(0, len(photos), BATCH):
         batch = photos[i : i + BATCH]

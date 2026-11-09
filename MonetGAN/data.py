@@ -1,7 +1,7 @@
-"""Competition ki images: 300 Monet paintings aur 7,038 photos, sab 256x256 JPEG.
+"""Competition images: 300 Monet paintings and 7,038 photos, all 256x256 JPEG.
 
-Images $MONET_DATA (default: ./data, SSD ka symlink) mein hongi, jaisa
-`../fetch_data.sh monet` rakhta hai:
+Images live in $MONET_DATA (default: ./data, a symlink to the SSD), laid out the way
+`../fetch_data.sh monet` writes them:
     data/monet_jpg/*.jpg
     data/photo_jpg/*.jpg
 
@@ -17,26 +17,26 @@ from torch.utils.data import Dataset
 from torchvision.io import ImageReadMode, decode_image
 
 DATA = Path(os.environ.get("MONET_DATA", Path(__file__).resolve().parent / "data"))
-JITTER = 286 / 256  # paper: 286 tak bada karo, phir random 256 crop
+JITTER = 286 / 256  # paper: resize to 286, then take a random 256 crop
 
 
 def images(kind):
-    """kind 'monet' ya 'photo'. Paths sorted hain, taaki order har machine par same rahe."""
+    """kind is 'monet' or 'photo'. Paths are sorted so the order is the same on every machine."""
     d = DATA / f"{kind}_jpg"
-    # SSD exFAT hai: macOS wahan har file ke xattrs `._<name>.jpg` mein rakhta hai, jo JPEG nahi hai.
+    # The SSD is exFAT: macOS keeps each file's xattrs in `._<name>.jpg`, which is not a JPEG.
     files = sorted(p for p in d.glob("*.jpg") if not p.name.startswith("._"))
     if not files:
-        raise FileNotFoundError(f"{d} mein koi JPEG nahi -- pehle `../fetch_data.sh monet` chalao")
+        raise FileNotFoundError(f"no JPEGs in {d} -- run `../fetch_data.sh monet` first")
     return files
 
 
 def load(path):
-    """JPEG -> float [3, H, W] in [-1, 1]. Generator ka Tanh bhi isi range mein deta hai."""
+    """JPEG -> float [3, H, W] in [-1, 1], the same range the generator's Tanh outputs."""
     return decode_image(str(path), ImageReadMode.RGB).float() / 127.5 - 1
 
 
 def to_uint8(x):
-    """[-1, 1] float -> uint8 [0, 255], JPEG likhne aur MiFID ke liye."""
+    """[-1, 1] float -> uint8 [0, 255], for writing JPEGs and for MiFID."""
     return ((x.clamp(-1, 1) + 1) * 127.5).round().to(torch.uint8)
 
 
@@ -45,14 +45,14 @@ def resize(x, size):
 
 
 class Unpaired(Dataset):
-    """Har item ek (photo, monet) jodi hai jinka aapas mein koi rishta nahi: CycleGAN ko
-    paired data nahi chahiye. Photo index se aati hai aur Monet random, taaki har epoch
-    mein nayi jodiyan banein. Randomness torch se hai, numpy se nahi, kyunki DataLoader
-    har worker ka torch seed alag set karta hai, numpy ka nahi.
+    """Each item is a (photo, monet) pair with no relation between the two: CycleGAN does
+    not need paired data. The photo comes from the index and the Monet is random, so every
+    epoch makes new pairs. The randomness comes from torch, not numpy, because DataLoader
+    gives each worker a different torch seed but not a different numpy seed.
 
-    size < 256 sirf --smoke aur selftest ke liye hai (chhoti images, tez run).
-    jitter: thoda bada karke random crop. 300 Monet bahut kam hain, isliye flip ke saath
-    yeh augmentation discriminator ko unhe ratne se rokta hai.
+    size < 256 is only for --smoke and the selftest (small images, fast runs).
+    jitter: upscale a little, then random crop. 300 Monets are very few, so together with
+    the flip this augmentation stops the discriminator from memorizing them.
     """
 
     def __init__(self, size=256, jitter=True):
@@ -104,14 +104,14 @@ def selftest():
             assert p.shape == m.shape == (3, size, size), (size, jitter, p.shape)
             assert p.min() >= -1 and p.max() <= 1
 
-        # Har worker ko dataset ki copy milti hai; agar sabka RNG ek hi hota, toh
-        # worker 0 aur worker 1 same Monet chunte.
+        # Each worker gets its own copy of the dataset; if they all shared one RNG,
+        # worker 0 and worker 1 would pick the same Monets.
         ds = Unpaired(64, jitter=False)
         ds.photo = ds.photo[:1] * 64
         picks = torch.cat([m.flatten(1)[:, 0] for _, m in DataLoader(ds, batch_size=8, num_workers=2)])
-        assert picks.unique().numel() == 3, "kuch Monet kabhi nahi chune gaye"
+        assert picks.unique().numel() == 3, "some Monets were never picked"
         a, b = picks.view(-1, 8)[:2]
-        assert not torch.equal(a, b), "dono workers ne same Monet chune"
+        assert not torch.equal(a, b), "both workers picked the same Monets"
     DATA = real
 
     if (DATA / "monet_jpg").is_dir():

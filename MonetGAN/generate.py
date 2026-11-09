@@ -1,5 +1,5 @@
-"""Trained G_pm se saari 7,038 photos ko Monet banao aur images.zip likho. Kaggle ka
-submission format yahi tha: 7,000-10,000 JPEG, 256x256x3, ek zip mein.
+"""Turn all 7,038 photos into Monets with a trained G_pm and write images.zip. This was
+Kaggle's submission format: 7,000-10,000 JPEGs, 256x256x3, in one zip.
 
     python3 generate.py --name base             # runs/base/ckpt.pt -> runs/base/images.zip
     python3 generate.py --name base --epoch 12  # runs/base/G_pm/e012.pt -> images_e012.zip
@@ -23,7 +23,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--name", default="base")
     ap.add_argument("--quality", type=int, default=95)
-    ap.add_argument("--epoch", type=int, help="G_pm/eNNN.pt, ckpt.pt ki jagah")
+    ap.add_argument("--epoch", type=int, help="load G_pm/eNNN.pt instead of ckpt.pt")
     args = ap.parse_args()
 
     device = "mps" if torch.backends.mps.is_available() else "cpu"
@@ -41,7 +41,7 @@ def main():
         dest = out / f"images_e{args.epoch:03d}.zip"
 
     photos = images("photo")
-    # ZIP_STORED: JPEG pehle se compressed hai
+    # ZIP_STORED: JPEGs are already compressed
     with zipfile.ZipFile(dest, "w", zipfile.ZIP_STORED) as z:
         for i in range(0, len(photos), BATCH):
             batch = photos[i : i + BATCH]
