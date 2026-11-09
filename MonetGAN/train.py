@@ -158,8 +158,8 @@ def train_step(
     set_requires_grad([D_m, D_p], True)
     opts["D"].zero_grad()
 
-    loss_d_m = compute_d_loss(D_m, monet, fake_monet)
-    loss_d_p = compute_d_loss(D_p, photo, fake_photo)
+    loss_d_m = compute_d_loss(D_m, monet, pools["monet"].query(fake_monet))
+    loss_d_p = compute_d_loss(D_p, photo, pools["photo"].query(fake_photo))
     loss_D = loss_d_m + loss_d_p
 
     loss_D.backward()
