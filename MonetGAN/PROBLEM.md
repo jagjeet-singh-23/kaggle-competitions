@@ -65,7 +65,7 @@ taraf biased rehta hai.
 | `generate.py` | checkpoint (ya `--epoch` se kisi epoch ka G_pm) se `images.zip` | ready |
 | `mifid.py` | local MiFID | ready |
 | `submit/` | Kaggle kernel: private dataset `jagjeetsingh23/monetgan-weights` (e028.pt, model.py, data.py) se `images.zip` | ready |
-| `pool.py` | image pool (pehla experiment) | **tum: `ImagePool.query` + `train_step` mein `TODO(pool)`** |
+| `pool.py` | image pool (pehla experiment, `train.py --pool 50`) | tum (`ImagePool.query`, aur `train_step` mein pool) |
 
 Har file mein `--selftest` hai. Commands `MonetGAN/` folder se chalao, aur venv repo root
 wala `.venv` hai (worktree mein venv nahi hota, isliye main checkout wala use karo).
@@ -125,17 +125,35 @@ doosre ke khilaaf khel rahe hain. Isliye `samples/` numbers se zyada batate hain
 - Samples: roshni wali landscapes achhi bani. Andheri ya raat ki photos speckle noise
   se bhar jaati hain. Saaf aasmaan aur shehar mein checkerboard grid dikhta hai.
 
+**`pool`** (2026-11-14): sab kuch `base` jaisa, bas `--pool 50` (50 purani fakes ka buffer).
+
+| epoch | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 |
+|---|---|---|---|---|---|---|---|---|
+| MiFID | 104.01 | 107.41 | 104.44 | 99.44 | 102.27 | **96.83** | 102.32 | 97.23 |
+
+| epochs 22-29 | base | pool |
+|---|---|---|
+| sabse achha | 107.52 | **96.83** |
+| average | 115.89 | **101.74** |
+| sabse bura | 121.92 | 107.41 |
+| lagaatar epochs ka average uchhal | 6.05 | 4.32 |
+| sabse bada uchhal | 11.47 | 5.49 |
+
+- Har epoch `base` se behtar raha. Pool ka sabse bura epoch bhi `base` ke sabse achhe ke
+  barabar hai, aur uchhal lagbhag aadha ho gaya.
+- Aakhri epoch ke losses `base` jaise hi the (G 4.08 vs 4.16, D 0.29 vs 0.31). Farak
+  sirf MiFID mein dikha.
+- Samples (`runs/pool/base_e028_vs_pool_e027.png`, 8 photos): raat ki photos mein
+  `base` poori image par bhoora rang chadha deta tha; pool andhera aur roshni ke rang
+  zyada bachata hai. Roshni wali photos dono mein milti-julti hain. Checkerboard grid
+  dono mein hai, kyunki pool use theek nahi karta.
+- Dono runs ek-ek seed ke hain, toh seed se kitna farak aata hai, yeh nahi pata.
+
 ## Aage ke experiments (ek baar mein ek, har baar MiFID ke saath)
 
-- **Image pool** (`pool.py`, abhi chal raha): D ko 50 purani fake images ke buffer se
-  train karo (paper yahi karta hai). Isse D ke update kam jhatkedaar hone chahiye, aur
-  epoch-to-epoch MiFID ka uchhal kam hona chahiye.
-  1. `ImagePool.query` likho, phir `python3 pool.py --selftest`.
-  2. `train_step` mein `TODO(pool)`, phir `python3 train.py --selftest`.
-  3. `python3 train.py --smoke --pool 3`.
-  4. `caffeinate -ims ../guard.sh python3 -u train.py --name pool --pool 50`, baaki sab
-     `base` jaisa, taaki farq sirf pool ka ho.
-  5. Epoch 22-29 score karo, aur `base` se min, average aur uchhal compare karo.
+- **Image pool** (`pool.py`, ho gaya): D ko 50 purani fake images ke buffer se train
+  kiya, jaise paper karta hai. Average MiFID 115.89 se 101.74 hua (upar Results). Aage
+  ke experiments `--pool 50` ke saath chalao aur `pool` se compare karo.
 - **Checkerboard**: `model.py` mein ConvTranspose2d ki jagah Upsample + Conv2d.
 - **DiffAugment**: D ke input par differentiable augmentation. 300 paintings bahut kam
   hain, aur D unhe ratne lagta hai.
