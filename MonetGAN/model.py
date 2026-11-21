@@ -5,7 +5,9 @@ Architecture from the CycleGAN paper (Zhu et al. 2017, arXiv 1703.10593, Appendi
     dk      3x3 Conv, stride 2, k filters -> InstanceNorm -> ReLU       (halves the size)
     Rk      residual block, two 3x3 Convs (k filters)                   (same size)
     uk      3x3 ConvTranspose, stride 2, k filters -> InstanceNorm -> ReLU  (doubles the size)
-    Ck      4x4 Conv, stride 2, k filters -> InstanceNorm -> LeakyReLU(0.2)
+            or, with upsample="resize": 2x nearest Upsample, then a 3x3 Conv, stride 1
+            (Odena et al. 2016, "Deconvolution and Checkerboard Artifacts", Distill)
+    Ck     4x4 Conv, stride 2, k filters -> InstanceNorm -> LeakyReLU(0.2)
 
 Order: ResnetBlock -> Generator -> Discriminator. Run the selftest after each one;
 anything not built yet raises NotImplementedError.
@@ -17,6 +19,10 @@ import sys
 
 import torch
 from torch import nn
+
+# How G's uk layers double the size: "transpose" is the paper's ConvTranspose2d,
+# "resize" is Upsample + Conv2d (the checkerboard experiment).
+UPSAMPLE = ("transpose", "resize")
 
 
 def norm(ch):
@@ -100,7 +106,18 @@ def get_d_k(in_channels, out_channels: int) -> nn.Module:
     )
 
 
-def get_u_k_blocks(in_channels: int, out_channels: int) -> nn.Module:
+def get_u_k_blocks(
+    in_channels: int, out_channels: int, upsample: str = "transpose"
+) -> nn.Module:
+    if upsample == "resize":
+        # TODO(resize): double the size without ConvTranspose2d, in three parts:
+        #   1. nn.Upsample(scale_factor=2, mode="nearest"): fixed, nothing to learn.
+        #   2. A 3x3 Conv2d with stride 1 that keeps the size, padded the same way as in
+        #      ResnetBlock.
+        #   3. norm and ReLU, as in the transpose block below.
+        # The selftest feeds this block a flat input. Why should a flat output come out,
+        # when the ConvTranspose2d below turns the same input into a 2-pixel grid?
+        raise NotImplementedError("TODO(resize)")
     #  - uk:     nn.ConvTranspose2d(in, k, 3, stride=2, padding=1, output_padding=1), norm, ReLU
     #            Without output_padding=1, 64 becomes 127, not 128. Check with the formula:
     #            out = (in - 1) * stride - 2 * padding + kernel + output_padding
@@ -123,9 +140,13 @@ class Generator(nn.Module):
     The paper's 9-block ResNet:
         c7s1-64, d128, d256, R256 x 9, u128, u64, c7s1-3
     256 -> 128 -> 64, 9 residual blocks at 64, then back up to 256. The last c7s1-3 has
-    no norm or ReLU but a Tanh instead, so the output is in [-1, 1] like data.py."""
+    no norm or ReLU but a Tanh instead, so the output is in [-1, 1] like data.py.
 
-    def __init__(self, ch=64, n_blocks=9):
+    upsample: how u128 and u64 double the size, one of UPSAMPLE."""
+
+    def __init__(self, ch=64, n_blocks=9, upsample="transpose"):
+        if upsample not in UPSAMPLE:
+            raise ValueError(f"upsample must be one of {UPSAMPLE}, not {upsample!r}")
         #  - Leave bias=True (the default) in the convs. InstanceNorm subtracts the mean,
         #    so the bias has no effect, but the original code has it, and the selftest's
         #    parameter count matches that.
@@ -137,8 +158,8 @@ class Generator(nn.Module):
         d_ks: list[nn.Module] = [get_d_k(ch, 2 * ch), get_d_k(2 * ch, 4 * ch)]
         resnets: list[ResnetBlock] = [get_resnet(4 * ch) for _ in range(n_blocks)]
         uks: list[nn.Module] = [
-            get_u_k_blocks(4 * ch, 2 * ch),
-            get_u_k_blocks(2 * ch, ch),
+            get_u_k_blocks(4 * ch, 2 * ch, upsample),
+            get_u_k_blocks(2 * ch, ch, upsample),
         ]
 
         self.net = nn.Sequential(
@@ -251,7 +272,61 @@ def selftest():
     assert (
         n_params(d) == 2_764_737
     ), f"Discriminator has {n_params(d):,} parameters, the paper's has 2,764,737."
-    print("Discriminator OK\nmodel selftest OK")
+    print("Discriminator OK")
+
+    # Resize upsampling, for the checkerboard experiment (TODO(resize)). A flat input is
+    # where the grid shows in the outputs: sky, fog. The transpose block is checked first,
+    # so we know this test can tell the two apart.
+    flat = torch.full((1, 8, 16, 16), 0.7)
+    t = get_u_k_blocks(8, 4)
+    init_weights(t)
+    assert (
+        t(flat).std(dim=(-2, -1)).max() > 0.1
+    ), "internal check: the transpose block should turn a flat input into a grid"
+    r = get_u_k_blocks(8, 4, "resize")
+    init_weights(r)
+    y = r(flat)
+    assert y.shape == (1, 4, 32, 32), (
+        f"resize block output {tuple(y.shape)}, expected (1, 4, 32, 32): the size should "
+        "double and the channels go 8 -> 4"
+    )
+    assert not any(
+        isinstance(m, nn.ConvTranspose2d) for m in r.modules()
+    ), "the resize block should not use ConvTranspose2d"
+    spread = y.std(dim=(-2, -1)).max().item()
+    assert spread < 1e-3, (
+        f"a flat input should give a flat output, but it varies (std {spread:.3f}). "
+        "Upsample first, then a stride-1 Conv2d after ReflectionPad2d(1): zero padding "
+        "makes the border pixels differ"
+    )
+    x16 = torch.randn(1, 8, 16, 16)
+    assert (
+        r(x16).min() >= 0
+    ), "the resize block's output has negative values: ReLU at the end?"
+    out = r(x16)
+    assert not (
+        torch.equal(out[..., 0::2, :], out[..., 1::2, :])
+        and torch.equal(out[..., :, 0::2], out[..., :, 1::2])
+    ), (
+        "every 2x2 block of the output is one value repeated: the Conv2d has to come "
+        "after the Upsample, so that it mixes the copied pixels"
+    )
+    diff = (r(3 * x16) - r(x16)).abs().max().item()
+    assert diff < 0.05, (
+        f"tripling the input changed the output by up to {diff:.2f}, but with norm after "
+        "the conv it would not change: norm(out_channels) after the Conv2d?"
+    )
+    g = Generator(upsample="resize")
+    assert not any(
+        isinstance(m, nn.ConvTranspose2d) for m in g.modules()
+    ), "internal check: Generator should pass upsample on to get_u_k_blocks"
+    assert g(x).shape == x.shape, f"Generator(upsample='resize') output {g(x).shape}"
+    assert n_params(g) == 11_378_179, (
+        f"Generator(upsample='resize') has {n_params(g):,} parameters, not 11,378,179. "
+        "A 3x3 Conv2d has as many weights as a 3x3 ConvTranspose2d (in * out * 9, plus "
+        "out for the bias), and Upsample, padding and InstanceNorm have none."
+    )
+    print("resize upsampling OK\nmodel selftest OK")
 
 
 if __name__ == "__main__":

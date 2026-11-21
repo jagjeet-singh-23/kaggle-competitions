@@ -60,12 +60,13 @@ taraf biased rehta hai.
 | file | kya karti hai | kisne likhi |
 |---|---|---|
 | `data.py` | images load karna, unpaired (photo, monet) jodiyan, flip + jitter | ready |
-| `model.py` | ResNet generator, 70x70 PatchGAN discriminator | **tum (TODO)** |
+| `model.py` | ResNet generator, 70x70 PatchGAN discriminator | **tum (TODO)**; abhi `TODO(resize)` |
 | `train.py` | loop, Adam, LR decay, checkpoint/resume, samples, log | ready, sirf **`train_step()` TODO** |
 | `generate.py` | checkpoint (ya `--epoch` se kisi epoch ka G_pm) se `images.zip` | ready |
 | `mifid.py` | local MiFID | ready |
 | `submit/` | Kaggle kernel: private dataset `jagjeetsingh23/monetgan-weights` (e028.pt, model.py, data.py) se `images.zip` | ready |
 | `pool.py` | image pool (pehla experiment, `train.py --pool 50`) | tum (`ImagePool.query`, aur `train_step` mein pool) |
+| `fft_check.py` | checkerboard ki jaanch: photos aur G outputs ka average power spectrum, peak ratio table aur `runs/pool/fft_spectra.png` | ready, `spectrum()` tumne likha |
 
 Har file mein `--selftest` hai. Commands `MonetGAN/` folder se chalao, aur venv repo root
 wala `.venv` hai (worktree mein venv nahi hota, isliye main checkout wala use karo).
@@ -149,12 +150,52 @@ doosre ke khilaaf khel rahe hain. Isliye `samples/` numbers se zyada batate hain
   dono mein hai, kyunki pool use theek nahi karta.
 - Dono runs ek-ek seed ke hain, toh seed se kitna farak aata hai, yeh nahi pata.
 
+**Checkerboard FFT** (2026-11-21, `fft_check.py`): 200 photos aur unke G outputs ka
+average power spectrum. G outputs float tensors hain, JPEG nahi. Peak ratio = us
+frequency ki power / aas-paas ki median power, toh ~1 matlab wahan koi dot nahi.
+256 px image mein period p wala pattern k = 256 / p par aata hai.
+
+| (ky, kx) | photos | base e028 | pool e027 |
+|---|---|---|---|
+| (0, 64) | 1.5 | 3.3 | 7.8 |
+| (64, 0) | 1.9 | 4.2 | 10.2 |
+| (64, 64) | 0.8 | 11.0 | 25.5 |
+| (0, 128) | 1.2 | 39.8 | 60.0 |
+| (128, 0) | 1.3 | 45.4 | 33.2 |
+| (128, 128) | 1.5 | 33.4 | **426.3** |
+| (0, 32), (32, 0), (0, 96), (96, 0) | 1.2-2.3 | 1.7-2.0 | 1.1-2.0 |
+
+- Photos mein kahin dot nahi hai, JPEG ke 8x8 blocks wale bhi nahi. Toh G outputs ka
+  har dot G ka banaya hua hai.
+- base aur pool dono mein dots sirf period 2 (k = 128) aur period 4 (k = 64) par hain.
+  32 ke odd multiples (period 8) poore grid par ~1 hain. Yeh do stride-2
+  ConvTranspose2d layers (u64, u128) ka nishaan hai. Pakka saboot Upsample + Conv wala
+  experiment dega.
+- Pool ka grid base se zyada tez hai. Peak ki apni power 8 mein se 7 jagah zyada hai
+  ((128, 128) par 9 guna), toh yeh sirf saaf background ka asar nahi hai. Ek-ek seed
+  aur ek-ek epoch hai, isliye "pool ne grid badhaya" yeh nahi keh sakte.
+- Pool ka grid zyada tez hai, phir bhi uska MiFID ~11 behtar hai. Matlab MiFID is
+  grid ko kam pakadta hai, shayad isliye ki Inception 256 ko 299 par resize karta hai.
+- Prediction (pehle likhi thi): "pool mein checkerboard kam hoga". Yeh galat nikla.
+  Pool sirf yeh badalta hai ki D kaun si fakes dekhta hai. G ka architecture wahi
+  rehta hai, aur purani fakes mein bhi wahi grid hota hai.
+
 ## Aage ke experiments (ek baar mein ek, har baar MiFID ke saath)
 
 - **Image pool** (`pool.py`, ho gaya): D ko 50 purani fake images ke buffer se train
   kiya, jaise paper karta hai. Average MiFID 115.89 se 101.74 hua (upar Results). Aage
   ke experiments `--pool 50` ke saath chalao aur `pool` se compare karo.
-- **Checkerboard**: `model.py` mein ConvTranspose2d ki jagah Upsample + Conv2d.
+- **Checkerboard** (agla): `model.py` mein ConvTranspose2d ki jagah Upsample + Conv2d.
+  FFT ne dikhaya ki dots k = 64 aur 128 par hain (upar Results). Ummeed hai ki yeh
+  dots ~1 tak gir jaayenge, lekin MiFID par asar chhota bhi ho sakta hai.
+  1. `get_u_k_blocks` mein `TODO(resize)`, phir `python3 model.py --selftest`.
+  2. Prediction likho, phir `python3 fft_check.py --init`. Yeh bina training wala G
+     hai, transpose vs resize: kya grid training se pehle hi hota hai?
+  3. `python3 train.py --smoke --upsample resize`, phir full run:
+     `caffeinate -ims ../guard.sh python3 -u train.py --name resize --pool 50 --upsample resize`
+  4. Epochs 22-29 score karo aur `pool` se compare karo. Phir
+     `python3 fft_check.py base:28 pool:27 resize:NN`. `generate.py` aur `fft_check.py`
+     `runs/resize/config.json` padh ke khud sahi G banate hain.
 - **DiffAugment**: D ke input par differentiable augmentation. 300 paintings bahut kam
   hain, aur D unhe ratne lagta hai.
 - `LAMBDA_CYC`, `LAMBDA_ID` aur epochs/steps badal ke dekho.

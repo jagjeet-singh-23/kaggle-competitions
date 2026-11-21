@@ -12,8 +12,7 @@ import torch
 from torchvision.io import encode_jpeg
 
 from data import images, load, to_uint8
-from model import Generator
-from train import RUNS
+from train import RUNS, make_generator
 
 BATCH = 16
 
@@ -28,7 +27,7 @@ def main():
 
     device = "mps" if torch.backends.mps.is_available() else "cpu"
     out = RUNS / args.name
-    g = Generator().to(device)
+    g = make_generator(args.name).to(device)  # transpose or resize, per config.json
     if args.epoch is None:
         state = torch.load(out / "ckpt.pt", map_location=device)
         g.load_state_dict(state["G_pm"])

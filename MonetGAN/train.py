@@ -11,15 +11,19 @@ Outputs, in runs/<name>/ (runs is a symlink to the SSD):
     samples/eNNN.png  after each epoch: 4 fixed photos on top, their Monet versions below
     G_pm/eNNN.pt      G_pm at that point (~45 MB). ckpt.pt only keeps the latest state,
                       and the best epoch is not necessarily the last: generate.py --epoch NNN
+    config.json       the options of the latest start. generate.py and fft_check.py read
+                      --upsample from it to build the right G (base and pool predate it)
 
     python3 train.py --selftest
     python3 train.py --smoke                     # 64x64, 2 x 10 steps: end-to-end check
     caffeinate -ims ../guard.sh python3 -u train.py --name base
     caffeinate -ims ../guard.sh python3 -u train.py --name pool --pool 50   # pool.py
+    caffeinate -ims ../guard.sh python3 -u train.py --name resize --pool 50 --upsample resize
 """
 
 import argparse
 import csv
+import json
 import math
 import os
 import sys
@@ -29,7 +33,7 @@ from pathlib import Path
 import torch
 import torch.nn.functional as F
 from data import Unpaired, images, load, resize
-from model import Discriminator, Generator, init_weights
+from model import UPSAMPLE, Discriminator, Generator, init_weights
 from pool import ImagePool
 from torch.types import Number
 from torch.utils.data import DataLoader
@@ -47,15 +51,27 @@ CKPT_MIN, LOG_EVERY = 10, 100
 LOSSES = ("G", "D", "adv", "cyc", "id")
 
 
-def build(ch=64, n_blocks=9) -> dict[str, torch.nn.Module]:
+def build(ch=64, n_blocks=9, upsample="transpose") -> dict[str, torch.nn.Module]:
     """G_pm: photo -> Monet, G_mp: Monet -> photo. D_m: is a Monet real or made by G_pm;
     D_p: the same for photos."""
     return {
-        "G_pm": Generator(ch, n_blocks),
-        "G_mp": Generator(ch, n_blocks),
+        "G_pm": Generator(ch, n_blocks, upsample),
+        "G_mp": Generator(ch, n_blocks, upsample),
         "D_m": Discriminator(ch),
         "D_p": Discriminator(ch),
     }
+
+
+def run_config(name: str) -> dict:
+    """The options runs/<name> was last started with (config.json); {} for runs from
+    before config.json existed (base, pool), which used the defaults."""
+    path = RUNS / name / "config.json"
+    return json.loads(path.read_text()) if path.exists() else {}
+
+
+def make_generator(name: str) -> Generator:
+    """An untrained G with the architecture runs/<name> used, ready for load_state_dict."""
+    return Generator(upsample=run_config(name).get("upsample", "transpose"))
 
 
 def optimizers(nets) -> dict[str, torch.optim.Adam]:
@@ -214,6 +230,12 @@ def main():
     ap.add_argument(
         "--pool", type=int, default=0, help="image pool size (paper: 50); 0 = off"
     )
+    ap.add_argument(
+        "--upsample",
+        choices=UPSAMPLE,
+        default="transpose",
+        help="how G doubles the size: transpose (paper) or resize (Upsample + Conv2d)",
+    )
     ap.add_argument("--smoke", action="store_true")
     args = ap.parse_args()
     if args.smoke:
@@ -229,7 +251,15 @@ def main():
     out = RUNS / args.name
     (out / "samples").mkdir(parents=True, exist_ok=True)
     (out / "G_pm").mkdir(exist_ok=True)
-    nets = build()
+    if (out / "ckpt.pt").exists():
+        trained = run_config(args.name).get("upsample", "transpose")
+        if trained != args.upsample:
+            sys.exit(
+                f"runs/{args.name} was trained with --upsample {trained}; resume with "
+                "the same, or pick a new --name"
+            )
+    (out / "config.json").write_text(json.dumps(vars(args), indent=2) + "\n")
+    nets = build(upsample=args.upsample)
     for net in nets.values():
         init_weights(net)
         net.to(device)
