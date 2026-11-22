@@ -15,7 +15,7 @@ Outputs, in runs/<name>/ (runs is a symlink to the SSD):
                       --upsample from it to build the right G (base and pool predate it)
 
     python3 train.py --selftest
-    python3 train.py --smoke                     # 64x64, 2 x 10 steps: end-to-end check
+    python3 train.py --smoke                     # 64x64, 2 x 10 steps, fresh runs/smoke
     caffeinate -ims ../guard.sh python3 -u train.py --name base
     caffeinate -ims ../guard.sh python3 -u train.py --name pool --pool 50   # pool.py
     caffeinate -ims ../guard.sh python3 -u train.py --name resize --pool 50 --upsample resize
@@ -26,6 +26,7 @@ import csv
 import json
 import math
 import os
+import shutil
 import sys
 import time
 from pathlib import Path
@@ -51,7 +52,9 @@ CKPT_MIN, LOG_EVERY = 10, 100
 LOSSES = ("G", "D", "adv", "cyc", "id")
 
 
-def build(ch=64, n_blocks=9, upsample="transpose") -> dict[str, torch.nn.Module]:
+def build(
+    ch=64, n_blocks=9, upsample: UPSAMPLE = UPSAMPLE.TRANSPOSE
+) -> dict[str, torch.nn.Module]:
     """G_pm: photo -> Monet, G_mp: Monet -> photo. D_m: is a Monet real or made by G_pm;
     D_p: the same for photos."""
     return {
@@ -71,7 +74,7 @@ def run_config(name: str) -> dict:
 
 def make_generator(name: str) -> Generator:
     """An untrained G with the architecture runs/<name> used, ready for load_state_dict."""
-    return Generator(upsample=run_config(name).get("upsample", "transpose"))
+    return Generator(upsample=UPSAMPLE(run_config(name).get("upsample", "transpose")))
 
 
 def optimizers(nets) -> dict[str, torch.optim.Adam]:
@@ -166,8 +169,8 @@ def train_step(
     #    i.e. "make the fakes look more fake", the exact opposite of G's job.
     #    The real job of .detach() is this: in D's step, turn the fakes into plain data.
     #
-    # TODO(pool): Don't give D the fakes from step 1 directly. Pass them through the pool
-    #    first, and show D the pool's answer. Fake Monets go into pools["monet"], fake
+    # Pool: D is not given the fakes from step 1 directly. They go through the pool
+    #    first, and D sees the pool's answer. Fake Monets go into pools["monet"], fake
     #    photos into pools["photo"]. With --pool 0 the pool returns its input unchanged,
     #    so the run then behaves exactly like base.
 
@@ -232,8 +235,9 @@ def main():
     )
     ap.add_argument(
         "--upsample",
-        choices=UPSAMPLE,
-        default="transpose",
+        type=UPSAMPLE,
+        choices=list(UPSAMPLE),
+        default=UPSAMPLE.TRANSPOSE,
         help="how G doubles the size: transpose (paper) or resize (Upsample + Conv2d)",
     )
     ap.add_argument("--smoke", action="store_true")
@@ -249,6 +253,10 @@ def main():
 
     device = "mps" if torch.backends.mps.is_available() else "cpu"
     out = RUNS / args.name
+    if args.smoke:
+        # A throwaway check: start fresh every time. Resuming would pick up the last
+        # smoke run, which has already finished, and train nothing.
+        shutil.rmtree(out, ignore_errors=True)
     (out / "samples").mkdir(parents=True, exist_ok=True)
     (out / "G_pm").mkdir(exist_ok=True)
     if (out / "ckpt.pt").exists():
@@ -428,7 +436,7 @@ def selftest():
         pool = spies[name]
         assert (
             pool.calls == 1
-        ), f'pools["{name}"].query ran {pool.calls} times, expected once per step (TODO(pool))'
+        ), f'pools["{name}"].query ran {pool.calls} times, expected once per step (see "Pool:" in train_step)'
         assert (
             pool.ptrs[0] in d_inputs[d]
         ), f'{d} was not shown the answer from pools["{name}"] -- did the return value of query go into the D loss?'
