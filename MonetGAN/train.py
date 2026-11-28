@@ -19,21 +19,25 @@ Outputs, in runs/<name>/ (runs is a symlink to the SSD):
     caffeinate -ims ../guard.sh python3 -u train.py --name base
     caffeinate -ims ../guard.sh python3 -u train.py --name pool --pool 50   # pool.py
     caffeinate -ims ../guard.sh python3 -u train.py --name resize --pool 50 --upsample resize
+    caffeinate -ims ../guard.sh python3 -u train.py --name diffaug --pool 50 --diffaug color,translation,cutout
 """
 
 import argparse
 import csv
+import functools
 import json
 import math
 import os
 import shutil
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 import torch
 import torch.nn.functional as F
 from data import Unpaired, images, load, resize
+from diffaug import DiffAugment, parse_policy
 from model import UPSAMPLE, Discriminator, Generator, init_weights
 from pool import ImagePool
 from torch.types import Number
@@ -95,17 +99,25 @@ def set_requires_grad(nets: list[torch.nn.Module], flag: bool):
             p.requires_grad_(flag)
 
 
+def no_aug(x: torch.Tensor) -> torch.Tensor:
+    """train_step's aug when --diffaug is off: D sees the images as they are."""
+    return x
+
+
 def compute_lsgan_loss(score: torch.Tensor, real: bool = True) -> torch.Tensor:
     target = torch.ones_like(score) if real else torch.zeros_like(score)
     return F.mse_loss(score, target)
 
 
 def compute_d_loss(
-    D: torch.nn.Module, real: torch.Tensor, fake: torch.Tensor
+    D: torch.nn.Module,
+    real: torch.Tensor,
+    fake: torch.Tensor,
+    aug: Callable[[torch.Tensor], torch.Tensor] = no_aug,
 ) -> torch.Tensor:
     return 0.5 * (
-        compute_lsgan_loss(D(real), real=True)
-        + compute_lsgan_loss(D(fake.detach()), real=False)
+        compute_lsgan_loss(D(aug(real)), real=True)
+        + compute_lsgan_loss(D(aug(fake.detach())), real=False)
     )
 
 
@@ -115,9 +127,11 @@ def train_step(
     nets: dict[str, torch.nn.Module],
     opts: dict[str, torch.optim.Adam],
     pools: dict[str, ImagePool],
+    aug: Callable[[torch.Tensor], torch.Tensor] = no_aug,
 ) -> dict[str, Number]:
     """One CycleGAN update. photo, monet: [B, 3, H, W] in [-1, 1], unpaired with each other.
     pools: {"monet": pool of fake Monets (for D_m), "photo": pool of fake photos (for D_p)}.
+    aug: DiffAugment with --diffaug's policy, or no_aug; see "DiffAugment:" below.
     Returns: {"G", "D", "adv", "cyc", "id"} -> python floats (loss.item()), for log.csv.
     Remember: set_requires_grad([D_m, D_p], False) in step 1, and True again before step 2.
     Otherwise loss_G's gradient also flows into D's weights.
@@ -132,6 +146,15 @@ def train_step(
     #    id   Given a real Monet, G_pm should leave it unchanged (L1), and G_mp should do
     #         the same for a photo. This keeps the colours from drifting.
     #    loss_G = adv + LAMBDA_CYC * cyc + LAMBDA_ID * LAMBDA_CYC * id
+    #
+    # DiffAugment: every image D sees goes through aug, in both steps
+    #    (diffaug.py; with --diffaug off, aug is no_aug and nothing changes).
+    #      G's step: D_m(aug(fake_monet)) and D_p(aug(fake_photo)). The gradient has to
+    #                flow back through aug into G, so nothing is detached here.
+    #      D's step: the real image and the pool's answer, each through aug. aug comes
+    #                after pools[...].query, so the pool keeps plain fakes and its answer
+    #                gets a fresh augmentation every step.
+    #    Think: if only the real images were augmented, what would G learn to paint?
 
     G_pm, G_mp, D_m, D_p = nets["G_pm"], nets["G_mp"], nets["D_m"], nets["D_p"]
     set_requires_grad([D_m, D_p], False)
@@ -140,8 +163,8 @@ def train_step(
     fake_monet: torch.Tensor = G_pm(photo)
     fake_photo: torch.Tensor = G_mp(monet)
 
-    score_m = D_m(fake_monet)
-    score_p = D_p(fake_photo)
+    score_m = D_m(aug(fake_monet))
+    score_p = D_p(aug(fake_photo))
     adv = compute_lsgan_loss(score_m) + compute_lsgan_loss(score_p)
 
     fake_monet_inverse = G_mp(fake_monet)
@@ -173,12 +196,14 @@ def train_step(
     #    first, and D sees the pool's answer. Fake Monets go into pools["monet"], fake
     #    photos into pools["photo"]. With --pool 0 the pool returns its input unchanged,
     #    so the run then behaves exactly like base.
+    #
+    # DiffAugment (see above): here too, D sees aug(real) and aug(the pool's answer).
 
     set_requires_grad([D_m, D_p], True)
     opts["D"].zero_grad()
 
-    loss_d_m = compute_d_loss(D_m, monet, pools["monet"].query(fake_monet))
-    loss_d_p = compute_d_loss(D_p, photo, pools["photo"].query(fake_photo))
+    loss_d_m = compute_d_loss(D_m, monet, pools["monet"].query(fake_monet), aug)
+    loss_d_p = compute_d_loss(D_p, photo, pools["photo"].query(fake_photo), aug)
     loss_D = loss_d_m + loss_d_p
 
     loss_D.backward()
@@ -240,6 +265,14 @@ def main():
         default=UPSAMPLE.TRANSPOSE,
         help="how G doubles the size: transpose (paper) or resize (Upsample + Conv2d)",
     )
+    ap.add_argument(
+        "--diffaug",
+        type=parse_policy,
+        default="",
+        metavar="POLICY",
+        help="DiffAugment on every image D sees, e.g. color,translation,cutout "
+        "(diffaug.py); empty = off",
+    )
     ap.add_argument("--smoke", action="store_true")
     args = ap.parse_args()
     if args.smoke:
@@ -260,10 +293,18 @@ def main():
     (out / "samples").mkdir(parents=True, exist_ok=True)
     (out / "G_pm").mkdir(exist_ok=True)
     if (out / "ckpt.pt").exists():
-        trained = run_config(args.name).get("upsample", "transpose")
+        cfg = run_config(args.name)
+        trained = cfg.get("upsample", "transpose")
         if trained != args.upsample:
             sys.exit(
                 f"runs/{args.name} was trained with --upsample {trained}; resume with "
+                "the same, or pick a new --name"
+            )
+        # A different policy would not crash, it would quietly mix two experiments.
+        policy = cfg.get("diffaug", "")
+        if policy != args.diffaug:
+            sys.exit(
+                f"runs/{args.name} was trained with --diffaug {policy!r}; resume with "
                 "the same, or pick a new --name"
             )
     (out / "config.json").write_text(json.dumps(vars(args), indent=2) + "\n")
@@ -274,6 +315,9 @@ def main():
     opts = optimizers(nets)
     # Not saved in ckpt.pt: they start empty after a resume (see pool.py)
     pools = {"monet": ImagePool(args.pool), "photo": ImagePool(args.pool)}
+    aug = (
+        functools.partial(DiffAugment, policy=args.diffaug) if args.diffaug else no_aug
+    )
 
     ckpt, epoch, step = out / "ckpt.pt", 0, 0
     if ckpt.exists():
@@ -313,7 +357,7 @@ def main():
                     g["lr"] = lr
             while step < args.steps:
                 photo, monet = (t.to(device) for t in next(batches))
-                losses = train_step(photo, monet, nets, opts, pools)
+                losses = train_step(photo, monet, nets, opts, pools, aug)
                 for k in LOSSES:
                     sums[k] += losses[k]
                 n, step = n + 1, step + 1
@@ -440,7 +484,84 @@ def selftest():
         assert (
             pool.ptrs[0] in d_inputs[d]
         ), f'{d} was not shown the answer from pools["{name}"] -- did the return value of query go into the D loss?'
-    print("train selftest OK")
+    print("train_step OK")
+
+    class SpyAug:
+        """Stands in for DiffAugment: returns x * 1.0 (new storage, same values, still
+        differentiable). Remembers the storage of every output, and counts the outputs
+        that a gradient flows back into."""
+
+        def __init__(self):
+            self.ptrs: set[int] = set()
+            self.outs: list[torch.Tensor] = []  # kept alive, so no storage is reused
+            self.grads = 0
+
+        def __call__(self, x: torch.Tensor) -> torch.Tensor:
+            out = x * 1.0
+            self.ptrs.add(out.data_ptr())
+            self.outs.append(out)
+            if out.requires_grad:
+                out.register_hook(self._count)
+            return out
+
+        def _count(self, grad: torch.Tensor):
+            self.grads += 1
+
+    cur = {"spy": SpyAug()}
+
+    class CheckPool(ImagePool):
+        """A real pool that also notes whether it was handed an augmented image, and the
+        storage of its answer."""
+
+        def query(self, fakes):
+            self.got_aug = fakes.data_ptr() in cur["spy"].ptrs
+            out = super().query(fakes)
+            self.answer = out.data_ptr()
+            return out
+
+    calls: dict[str, list[int]] = {"D_m": [], "D_p": []}
+
+    def note_call(k):
+        return lambda m, args: calls[k].append(args[0].data_ptr())
+
+    for k in calls:
+        nets[k].register_forward_pre_hook(note_call(k))
+    check_pools = {"monet": CheckPool(1), "photo": CheckPool(1)}
+    # 8 steps: a pool of 1 is full after the first, and from then on it often answers
+    # with an older fake instead of the new one.
+    for _ in range(8):
+        spy = cur["spy"] = SpyAug()
+        for c in calls.values():
+            c.clear()
+        train_step(photo, monet, nets, opts, dict(check_pools), aug=spy)
+        for d, real, name in (("D_m", monet, "monet"), ("D_p", photo, "photo")):
+            seen, pool = calls[d], check_pools[name]
+            assert (
+                len(seen) == 3
+            ), f"{d} ran {len(seen)} times in one step, expected 3: once in G's step, twice in D's"
+            assert any(
+                p in spy.ptrs for p in seen
+            ), f'{d} saw none of its 3 images through aug: TODO(diffaug), see "DiffAugment" in train_step'
+            assert (
+                real.data_ptr() not in seen
+            ), f"{d} saw the real {name} without aug (TODO(diffaug)): augment the reals too, or D learns 'augmented = fake'"
+            assert (
+                not pool.got_aug
+            ), f'pools["{name}"] was handed an augmented image: augment the pool\'s answer instead, fresh every step, so the pool keeps plain fakes'
+            assert (
+                seen[0] in spy.ptrs
+            ), f"in G's step {d} saw the fake without aug (TODO(diffaug)): D(aug(fake)), so G is judged the way D is trained"
+            assert (
+                pool.answer not in seen
+            ), f'{d} saw the answer of pools["{name}"] without aug (TODO(diffaug))'
+            missed = [p for p in seen if p not in spy.ptrs]
+            assert (
+                not missed
+            ), f"{d} saw {len(missed)} of its 3 images without aug (TODO(diffaug))"
+        assert (
+            spy.grads == 2
+        ), f"in G's step the gradient should flow back through aug into both fakes; it reached {spy.grads} of 2. Don't .detach() before aug in G's step"
+    print("diffaug wiring OK\ntrain selftest OK")
 
 
 if __name__ == "__main__":

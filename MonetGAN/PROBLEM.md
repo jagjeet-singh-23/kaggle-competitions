@@ -66,6 +66,7 @@ taraf biased rehta hai.
 | `mifid.py` | local MiFID | ready |
 | `submit/` | Kaggle kernel: private dataset `jagjeetsingh23/monetgan-weights` (e028.pt, model.py, data.py) se `images.zip` | ready |
 | `pool.py` | image pool (pehla experiment, `train.py --pool 50`) | tum (`ImagePool.query`, aur `train_step` mein pool) |
+| `diffaug.py` | DiffAugment: D ke har input par color, translation, cutout (`train.py --diffaug`) | ready, `translation()` aur `train_step` mein aug tumne likhe |
 | `fft_check.py` | checkerboard ki jaanch: photos aur G outputs ka average power spectrum, peak ratio table aur `runs/<aakhri run>/fft_spectra.png`; `--init` bina training wale G ke liye (`runs/fft_init.png`); `--grad <run>` D_m ke gradient ke liye (`runs/<run>/fft_grad.png`) | ready, `spectrum()` aur `adv_grad()` tumne likhe |
 
 Har file mein `--selftest` hai. Commands `MonetGAN/` folder se chalao, aur venv repo root
@@ -343,7 +344,43 @@ unit RMS par scale kiya, phir spectrum nikala.
     - sab 2.5 se kam hon toh "nahi",
     - 1-2 par ho toh faisla nahi.
   - Prediction (2026-11-28, pehle likhi): "D ke gradient mein dots honge".
-- **DiffAugment**: D ke input par differentiable augmentation. 300 paintings bahut kam
-  hain, aur D unhe ratne lagta hai.
+- **DiffAugment** (agla, design 2026-11-28 ko approve hua): D ke input par
+  differentiable augmentation. 300 paintings bahut kam hain, aur D unhe ratne lagta
+  hai.
+  - Kyun: asli maqsad MiFID hai. Saath mein dekhna hai ki translation D ki 8 px wali
+    jaali ko tod ke grid kam karti hai ya nahi.
+  - Design:
+    - Nayi file `diffaug.py`, `pool.py` jaisi. Usme `DiffAugment(x, policy)` aur paper
+      ke teen ops:
+      - `color`: brightness, saturation, contrast
+      - `translation`: ±1/8 yaani ±32 px tak khiskaana, khaali jagah 0
+      - `cutout`: image ke 1/2 size ka ek patch hata dena
+    - Ek hi T `train_step` ki teeno D calls par lagta hai: G step mein `D(T(fake))`,
+      jiska gradient T se guzar ke G tak jaata hai; D step mein `D(T(real))` aur
+      `D(T(pool fake))`. Dono D (D_m aur D_p) par lagta hai.
+    - `train.py --diffaug <policy>`. Default khaali hai, jisme run bilkul pehle jaisa
+      chalta hai. Option `config.json` mein save hota hai.
+  - Doosre tareeke kyun nahi:
+    - Sirf reals par aug karne se aug G mein "leak" ho jaata hai: G chhed aur khiske
+      hue kinare banana seekh leta hai.
+    - ADA (adaptive probability) is kaam ke liye bahut bhaari hai.
+    - Non-differentiable aug karne se G step mein gradient nahi bachta.
+  - Kaun kya likhega:
+    - **tum:** `translation()`, aur `train_step` mein teeno D calls par T.
+    - **main:** `color`, `cutout`, CLI aur calibrated selftests.
+  - Steps:
+    1. `diffaug.py` mein `translation()`, phir `python3 diffaug.py --selftest`.
+    2. `train.py:train_step` mein teeno D calls par `aug` lagao ("DiffAugment" comment
+       dekho), phir `python3 train.py --selftest`.
+    3. Prediction likho, run se pehle:
+       - MiFID (e22-29) pool se behtar hoga, barabar ya kharab?
+       - k = 64/128 ke dots kam honge?
+    4. `python3 train.py --smoke --diffaug color,translation,cutout`, phir full run:
+       `caffeinate -ims ../guard.sh python3 -u train.py --name diffaug --pool 50 --diffaug color,translation,cutout`
+       (transpose G, ~8.5 ghante). Din mein chalana ho toh pehle available memory
+       dekh lo.
+    5. Epochs 22-29 score karo aur `pool` se compare karo. Phir
+       `python3 fft_check.py base:28 pool:27 diffaug:NN` aur
+       `python3 fft_check.py --grad diffaug` chalao.
 - `LAMBDA_CYC`, `LAMBDA_ID` aur epochs/steps badal ke dekho.
 - Kaggle ke free GPU par training: wahan ki speed naap ke Mac (~1 it/s) se compare karo.
