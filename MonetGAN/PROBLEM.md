@@ -60,13 +60,13 @@ taraf biased rehta hai.
 | file | kya karti hai | kisne likhi |
 |---|---|---|
 | `data.py` | images load karna, unpaired (photo, monet) jodiyan, flip + jitter | ready |
-| `model.py` | ResNet generator, 70x70 PatchGAN discriminator | **tum (TODO)**; abhi `TODO(resize)` |
+| `model.py` | ResNet generator (`upsample`: transpose ya resize), 70x70 PatchGAN discriminator | tum |
 | `train.py` | loop, Adam, LR decay, checkpoint/resume, samples, log | ready, sirf **`train_step()` TODO** |
 | `generate.py` | checkpoint (ya `--epoch` se kisi epoch ka G_pm) se `images.zip` | ready |
 | `mifid.py` | local MiFID | ready |
 | `submit/` | Kaggle kernel: private dataset `jagjeetsingh23/monetgan-weights` (e028.pt, model.py, data.py) se `images.zip` | ready |
 | `pool.py` | image pool (pehla experiment, `train.py --pool 50`) | tum (`ImagePool.query`, aur `train_step` mein pool) |
-| `fft_check.py` | checkerboard ki jaanch: photos aur G outputs ka average power spectrum, peak ratio table aur `runs/pool/fft_spectra.png` | ready, `spectrum()` tumne likha |
+| `fft_check.py` | checkerboard ki jaanch: photos aur G outputs ka average power spectrum, peak ratio table aur `runs/<aakhri run>/fft_spectra.png`; `--init` bina training wale G ke liye (`runs/fft_init.png`); `--grad <run>` D_m ke gradient ke liye (`runs/<run>/fft_grad.png`) | ready, `spectrum()` aur `adv_grad()` tumne likhe |
 
 Har file mein `--selftest` hai. Commands `MonetGAN/` folder se chalao, aur venv repo root
 wala `.venv` hai (worktree mein venv nahi hota, isliye main checkout wala use karo).
@@ -180,22 +180,169 @@ frequency ki power / aas-paas ki median power, toh ~1 matlab wahan koi dot nahi.
   Pool sirf yeh badalta hai ki D kaun si fakes dekhta hai. G ka architecture wahi
   rehta hai, aur purani fakes mein bhi wahi grid hota hai.
 
+**Bina training wala G** (2026-11-22, `fft_check.py --init`, seed 0): wahi 200 photos,
+lekin G sirf `init_weights` ke baad.
+
+| (ky, kx) | photos | transpose init | resize init |
+|---|---|---|---|
+| (0, 64) | 1.5 | 107.5 | 2.3 |
+| (64, 0) | 1.9 | 25.9 | 2.1 |
+| (64, 64) | 0.8 | 14.8 | 1.4 |
+| (0, 128) | 1.2 | 32.9 | 2.7 |
+| (128, 0) | 1.3 | 5508.7 | 4.4 |
+| (128, 128) | 1.5 | 696.2 | 1.7 |
+| (0, 32), (32, 0), (0, 96), (96, 0) | 1.2-2.3 | 1.1-1.6 | 1.1-1.5 |
+
+- ConvTranspose2d training se pehle hi grid banata hai (uneven overlap). Resize aisa
+  nahi karta, uske saare ratios 5 se neeche hain.
+- Seed badalne par transpose init ke ratios 6 se 6459 tak jaate hain. Isliye ek seed
+  ke number se sirf order of magnitude padho.
+
+**`resize`** (2026-11-22 se 28): sab kuch `pool` jaisa (`--pool 50`), bas G ke dono
+uk blocks mein ConvTranspose2d ki jagah Upsample(nearest) + ReflectionPad2d(1) +
+Conv2d(3) hai. Parameters utne hi hain (11,378,179). e20 par guard.sh ne run rok diya,
+kyunki baaki apps ne memory le li thi. Phir run `ckpt.pt` se resume hua.
+
+| epoch | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 |
+|---|---|---|---|---|---|---|---|---|
+| pool | 104.01 | 107.41 | 104.44 | 99.44 | 102.27 | **96.83** | 102.32 | 97.23 |
+| resize | 113.51 | 112.74 | 107.64 | 113.11 | 103.29 | **96.86** | 100.93 | 104.49 |
+
+| epochs 22-29 | pool | resize |
+|---|---|---|
+| sabse achha | 96.83 | 96.86 |
+| average | **101.74** | 106.57 |
+| sabse bura | 107.41 | 113.51 |
+| sd | 3.68 | 6.23 |
+| lagaatar epochs ka average uchhal | 4.32 | 5.03 |
+| sabse bada uchhal | 5.49 | 9.82 |
+
+- Sabse achha epoch dono ka barabar hai. Average mein resize ~4.8 kharab hai, aur
+  8 mein se sirf 1 epoch (e028) mein pool se behtar raha. Farak shuru mein bada hai
+  (e22-25: 111.75 vs 103.83) aur aakhir mein chhota (e26-29: 101.39 vs 99.66).
+- Losses (e029): `cyc` 0.255 vs 0.206, `id` 0.268 vs 0.219, G 5.00 vs 4.22. Resize G
+  photo ko kam achha waapas bana pata hai. Nearest upsample ke baad 3x3 conv sub-pixel
+  detail par kam control rakhta hai, jabki ConvTranspose2d har sub-pixel position ke
+  liye alag weights rakhta hai. Speed 0.86 vs 1.04 it/s rahi.
+
+FFT, har run ka sabse achha epoch:
+
+| (ky, kx) | photos | base e028 | pool e027 | resize init | resize e027 |
+|---|---|---|---|---|---|
+| (0, 64) | 1.5 | 3.3 | 7.8 | 2.3 | 8.4 |
+| (64, 0) | 1.9 | 4.2 | 10.2 | 2.1 | 10.0 |
+| (64, 64) | 0.8 | 11.0 | 25.5 | 1.4 | 4.2 |
+| (0, 128) | 1.2 | 39.8 | 60.0 | 2.7 | 15.7 |
+| (128, 0) | 1.3 | 45.4 | 33.2 | 4.4 | 23.3 |
+| (128, 128) | 1.5 | 33.4 | 426.3 | 1.7 | 35.7 |
+| (0, 32), (32, 0), (0, 96), (96, 0) | 1.2-2.3 | 1.7-2.0 | 1.1-2.0 | 1.1-1.5 | 1.3-2.0 |
+
+- Resize ka grid training ne banaya. Init par saare ratios 1.4-4.4 the, e027 par
+  4.2-35.7 hain, yaani 3 se 21 guna upar. k = 128 par yeh pool se 2-12 guna kam hai,
+  lekin k = 64 ke axis par pool ke barabar hai.
+- `runs/resize/fft_spectra.png`: base aur pool mein kx = ±64, ±128 par upar se neeche
+  tak poori lines hain. Resize mein woh lines gayab hain, sirf alag-alag dots bache
+  hain. Ek nayi cheez bhi hai: kinaron ke paas, yaani high frequency par, gol aur faile
+  hue dhabbe hain, jo base aur pool mein nahi the. Yeh koi bareek texture hai. Kya hai,
+  yeh abhi nahi pata.
+- Init par transpose aur resize ke grid mein ~1000 guna tak ka farak tha, phir bhi
+  training ke baad teeno G ke dots ek hi range mein hain. Toh grid sirf architecture
+  se nahi aata. Training ka koi hissa k = 64/128 par power ko reward kar raha hai.
+  `cyc` aur `id` L1 losses hain aur photos mein grid hai hi nahi, isliye sabse
+  sambhav source adversarial loss (D) hai.
+- Predictions pehle likhi gayi thin, aur unke criteria score aane se pehle tay hue the:
+  1. "MiFID barabar hoga" (pool 101.74 ± 4, yaani 97.7-105.7 ke beech): average
+     106.57 aaya, band se thoda bahar. **Galat, lekin kareeb.**
+  2. "Dots ~1 tak gir jaayenge" (har peak 2.5 se kam): peaks 4.2 se 35.7 tak hain.
+     **Galat.**
+
+**Monet paintings** (2026-11-28, `fft_check.py` ka `monets` column, saari 300
+paintings): kya G target domain ka grid copy karta hai?
+
+| (ky, kx) | (0, 64) | (64, 0) | (64, 64) | (0, 128) | (128, 0) | (128, 128) | k = 32/96 |
+|---|---|---|---|---|---|---|---|
+| monets | 1.1 | 1.1 | 1.0 | 1.0 | 1.1 | 0.9 | 1.1-1.7 |
+
+- Paintings mein koi dot nahi hai. Woh photos se bhi saaf hain (photos 0.8-1.9). Toh
+  G ko kisi aisi cheez ka inaam nahi mil raha jo asli Monets mein ho.
+- Prediction (pehle likhi thi): "dots nahi hone chahiye" (har peak 2.5 se kam).
+  **Sahi.**
+- Ab do shak bache hain, aur dono G ki 2x wali do stages se period 2 aur 4 bana sakte
+  hain:
+  - G ke encoder ke do stride-2 convs, ya resize mein bhi nearest upsample ke baad
+    bachi spectral copies, jinhe trained conv bada kar deta hai.
+  - D ka gradient. D ke teen stride-2 convs period 8 bhi bana sakte hain, lekin k =
+    32/96 par koi dot nahi hai.
+
+**D ka gradient** (2026-11-28, `fft_check.py --grad resize`, `adv_grad()` tumne likha):
+G_pm aur D_m, dono `runs/resize/ckpt.pt` se (training ka aakhir). Har gradient ko
+unit RMS par scale kiya, phir spectrum nikala.
+
+| (ky, kx) | resize fakes | grad D init | grad D_m | grad D_m monets |
+|---|---|---|---|---|
+| (0, 64) | 4.7 | 2.0 | 12.1 | 9.2 |
+| (64, 0) | 3.7 | 2.5 | 5.0 | 4.8 |
+| (64, 64) | 11.1 | 2.2 | 8.2 | 5.7 |
+| (0, 128) | 11.2 | 2.4 | 15.0 | 8.5 |
+| (128, 0) | 6.5 | 5.7 | 16.0 | 11.5 |
+| (128, 128) | 12.1 | 2.4 | 11.2 | 10.9 |
+| (0, 32) | 1.4 | 2.4 | 14.2 | 10.6 |
+| (32, 0) | 2.0 | 2.0 | 22.7 | 10.1 |
+| (0, 96) | 0.9 | 4.0 | 14.5 | 7.5 |
+| (96, 0) | 1.4 | 2.0 | **93.4** | 65.6 |
+
+- Prediction (pehle likhi thi): "D ke gradient mein dots honge". `grad D_m` mein chhe
+  ki chhe positions 2.5 se upar hain (5.0-16.0). **Sahi.**
+- D ka gradient poora period-8 lattice hai: dots 32 ke har multiple par hain (k = 32,
+  64, 96, 128), aur sabse tez (96, 0) par hai. D PatchGAN hai aur uske teen stride-2
+  convs ki wajah se har 30x30 score input ke 8 px ke kadam par baitha hai. Toh
+  gradient ek hi shakal ki copies ka jod hai, har 8 px par. `fft_grad.png` mein yeh
+  saaf jaali jaisa dikhta hai.
+- Yeh lattice D ke architecture se shuru hota hai (`grad D init` mein halka hai,
+  2-5.7, lekin png mein jaali dikhti hai), aur training use 5-40 guna tez kar deti hai.
+- Asli Monets par bhi lagbhag wahi lattice hai, jabki unme koi grid nahi hai. Toh D
+  fakes mein grid "pakad" nahi raha. Grid D ke backward mein hi bana hua hai, chahe
+  input kuch bhi ho.
+- G is dhakke ka sirf ek hissa leta hai. D k = 32/96 par sabse zyada dhakel-ta hai,
+  lekin fakes mein wahan kuch nahi hai (0.9-2.0). G sirf k = 64/128 leta hai, jo uski
+  do 2x stages se milta hai. Andaaza: period 2 aur 4 G apni resampling se sasta bana
+  leta hai. Period 8 ke liye 64x64 bottleneck ko apni sabse oonchi frequency par jhoolna
+  padta. Yeh pakka nahi hai.
+- Toh kahani yeh hai: **D dhakka deta hai, aur G ka architecture tay karta hai ki kaun
+  si frequencies pakdi jaayengi.** Transpose ka grid init par bhi hota hai. Resize ka
+  grid init par nahi hota, lekin D ka dhakka use training mein bana deta hai.
+- Pehle ka mera tark "k = 32/96 par dots nahi, isliye D par halka shak" galat tha.
+  D wahan sabse zyada dhakel-ta hai, bas G wahan follow nahi karta.
+
 ## Aage ke experiments (ek baar mein ek, har baar MiFID ke saath)
 
 - **Image pool** (`pool.py`, ho gaya): D ko 50 purani fake images ke buffer se train
   kiya, jaise paper karta hai. Average MiFID 115.89 se 101.74 hua (upar Results). Aage
   ke experiments `--pool 50` ke saath chalao aur `pool` se compare karo.
-- **Checkerboard** (agla): `model.py` mein ConvTranspose2d ki jagah Upsample + Conv2d.
-  FFT ne dikhaya ki dots k = 64 aur 128 par hain (upar Results). Ummeed hai ki yeh
-  dots ~1 tak gir jaayenge, lekin MiFID par asar chhota bhi ho sakta hai.
-  1. `get_u_k_blocks` mein `TODO(resize)`, phir `python3 model.py --selftest`.
-  2. Prediction likho, phir `python3 fft_check.py --init`. Yeh bina training wala G
-     hai, transpose vs resize: kya grid training se pehle hi hota hai?
-  3. `python3 train.py --smoke --upsample resize`, phir full run:
-     `caffeinate -ims ../guard.sh python3 -u train.py --name resize --pool 50 --upsample resize`
-  4. Epochs 22-29 score karo aur `pool` se compare karo. Phir
-     `python3 fft_check.py base:28 pool:27 resize:NN`. `generate.py` aur `fft_check.py`
-     `runs/resize/config.json` padh ke khud sahi G banate hain.
+- **Checkerboard** (`--upsample resize`, ho gaya): ConvTranspose2d ko hata diya.
+  Init par grid chala gaya, lekin training ne use waapas bana diya, bas pehle se kam
+  tez. MiFID ka average ~4.8 kharab hua (upar Results). Aage bhi baseline `pool` hi
+  rahega.
+- **Grid kahan se aata hai** (ho gaya): D ka gradient period-8 lattice hai, aur G usme
+  se k = 64/128 pakad leta hai (upar Results, "D ka gradient"). DiffAugment ke
+  translation se D ka lattice har step par image ke hisaab se khisak jaayega. Isliye
+  shayad grid bhi kam ho. Agle experiment mein yeh FFT se bhi dekhna.
+  Probe ki details:
+  - Agar gradient mein k = 64/128 par dots hain, toh D grid ki taraf dhakel raha hai.
+  - Agar nahi hain, toh shak G ke apne 2x resampling (encoder aur decoder) par jaata
+    hai.
+  - Kaise: `fft_check.py` mein `adv_grad()` (TODO(grad)), phir
+    `python3 fft_check.py --selftest`, phir `python3 fft_check.py --grad resize`.
+    G_pm aur D_m dono `runs/resize/ckpt.pt` se aate hain, yaani training ke aakhir ke
+    ek hi pal ke. Columns:
+    - `grad D init`: bina training wala D. Akele architecture ka asar.
+    - `grad D_m`: G ko asal mein yahi milta hai.
+    - `grad D_m monets`: asli paintings par gradient. Kya pattern input par nirbhar hai?
+  - Criterion (pehle tay kiya): `grad D_m` mein k = 64/128 ki chhe positions mein se
+    - kam se kam 3 par peak ≥ 2.5 ho toh "dots hain",
+    - sab 2.5 se kam hon toh "nahi",
+    - 1-2 par ho toh faisla nahi.
+  - Prediction (2026-11-28, pehle likhi): "D ke gradient mein dots honge".
 - **DiffAugment**: D ke input par differentiable augmentation. 300 paintings bahut kam
   hain, aur D unhe ratne lagta hai.
 - `LAMBDA_CYC`, `LAMBDA_ID` aur epochs/steps badal ke dekho.

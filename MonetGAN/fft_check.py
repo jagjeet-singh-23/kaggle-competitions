@@ -16,16 +16,20 @@ pattern that repeats every p pixels lands at frequency k = 256 / p:
 The photos are the control: they are JPEGs, and JPEG's 8x8 blocks could give dots at
 k = 32, 64, 96, 128 (on these photos they turned out too weak to show). For the same
 reason the G outputs are used as float tensors here, never read back from images.zip
-(quality-95 JPEGs). Results and the predictions made beforehand: PROBLEM.md.
+(quality-95 JPEGs). The 300 Monet paintings are the second control: they are what D
+learns to call real, so a grid in them would be one that G is rewarded for copying.
+Results and the predictions made beforehand: PROBLEM.md.
 
 Write down your prediction before running main: where do you expect dots for photos,
 base and pool, and should base and pool differ? Before --init: does a G that has not
-been trained at all already show the grid, with transpose and with resize?
+been trained at all already show the grid, with transpose and with resize? Before
+--grad: does the gradient that D_m sends back to G_pm carry dots at k = 64/128?
 
     python3 fft_check.py --selftest
     python3 fft_check.py                   # base:28 pool:27 -> runs/pool/fft_spectra.png
     python3 fft_check.py base:28 resize:27 # any run:epoch; the png goes to the last run
     python3 fft_check.py --init            # untrained G, transpose vs resize
+    python3 fft_check.py --grad resize     # D_m's gradient -> runs/resize/fft_grad.png
 """
 
 import math
@@ -34,10 +38,11 @@ import sys
 import torch
 import torch.nn.functional as F
 from data import images, load
-from model import UPSAMPLE, Generator, init_weights
+from model import UPSAMPLE, Discriminator, Generator, init_weights
 from PIL import Image, ImageDraw, ImageFont
+from torch import nn
 from torchvision.transforms.functional import rgb_to_grayscale
-from train import RUNS, make_generator
+from train import RUNS, compute_lsgan_loss, make_generator
 
 EPS = (
     1e-10  # added to the power before the log, so a zero power gives log(EPS), not -inf
@@ -160,14 +165,48 @@ def untrained_generators() -> dict[str, Generator]:
     return gens
 
 
-@torch.no_grad()
-def main(argv: list[str]):
-    device = "mps" if torch.backends.mps.is_available() else "cpu"
+def adv_grad(D: nn.Module, x: torch.Tensor) -> torch.Tensor:
+    """The gradient D hands back to G: d(G's adversarial loss) / d(image).
+
+    x: [N, 3, H, W] images (G outputs or real Monets), with no gradient history.
+    Returns [N, 3, H, W]: for every pixel, which way and how strongly to change it so
+    that D calls the image more real. Through `adv` in train_step, this is exactly the
+    signal that reaches G_pm's last layer.
+
+    Steps:
+      1. A new tensor that records gradients: x.detach().requires_grad_(). Leave the
+         caller's x as it is.
+      2. G's adversarial loss on it, as in train_step: D should call it real, so
+         compute_lsgan_loss(D(...), real=True).
+      3. torch.autograd.grad(loss, <the tensor from step 1>). It returns a tuple with
+         one gradient per input; return the gradient.
+    """
+    x_ = x.detach().requires_grad_()
+    adv_loss = compute_lsgan_loss(D(x_))
+    return torch.autograd.grad(adv_loss, x_)[0]
+
+
+def sample_photos() -> torch.Tensor:
+    """The same N_PHOTOS photos on every call: [N, 3, 256, 256]."""
     torch.manual_seed(0)
     photos = images("photo")
     pick = [photos[i] for i in torch.randperm(len(photos))[:N_PHOTOS].tolist()]
-    x = torch.stack([load(p) for p in pick])
+    return torch.stack([load(p) for p in pick])
 
+
+def print_table(specs: dict[str, torch.Tensor]):
+    w = max(11, *(len(n) + 2 for n in specs))
+    print("peak ratio (~1 = no peak)")
+    print(f"{'(ky, kx)':>11}" + "".join(f"{n:>{w}}" for n in specs))
+    for ky, kx in FREQS:
+        row = "".join(f"{peak_ratio(s, ky, kx):{w}.1f}" for s in specs.values())
+        print(f"{(ky, kx)!s:>11}{row}")
+
+
+@torch.no_grad()
+def spectra_main(argv: list[str], device: str):
+    """Spectra of photos, Monets and G outputs: run:epoch arguments, or --init."""
+    x = sample_photos()
     if "--init" in argv:
         gens, path = untrained_generators(), RUNS / "fft_init.png"
     else:
@@ -175,20 +214,78 @@ def main(argv: list[str]):
         gens = load_generators(runs)
         path = RUNS / runs[-1].split(":")[0] / "fft_spectra.png"
 
-    specs = {"photos": spectrum(x)}
+    monets = torch.stack([load(p) for p in images("monet")])
+    specs = {"photos": spectrum(x), "monets": spectrum(monets)}
     for name, g in gens.items():
         g = g.to(device).eval()
         out = torch.cat([g(b.to(device)).cpu() for b in x.split(BATCH)])
         specs[name] = spectrum(out)
-
-    w = max(11, *(len(n) + 2 for n in specs))
-    print(f"peak ratio over {N_PHOTOS} images (~1 = no peak)")
-    print(f"{'(ky, kx)':>11}" + "".join(f"{n:>{w}}" for n in specs))
-    for ky, kx in FREQS:
-        row = "".join(f"{peak_ratio(s, ky, kx):{w}.1f}" for s in specs.values())
-        print(f"{(ky, kx)!s:>11}{row}")
+    print(f"{N_PHOTOS} photos, {len(monets)} Monets")
+    print_table(specs)
     save_panels(specs, path)
     print(path)
+
+
+def grad_main(argv: list[str], device: str):
+    """--grad <run>: spectra of the gradient that D_m sends back to G_pm. G_pm and D_m
+    both come from the run's ckpt.pt, so they are from the same moment (the end of
+    training). Three gradients:
+      grad D init      untrained D on the fakes: what D's architecture does on its own
+      grad D_m         trained D_m on the fakes: what G_pm actually gets
+      grad D_m monets  trained D_m on real Monets: does the pattern depend on the input?
+    """
+    names = [a for a in argv if not a.startswith("--")]
+    if len(names) != 1:
+        sys.exit("usage: python3 fft_check.py --grad <run>, e.g. --grad resize")
+    name = names[0]
+    state = torch.load(RUNS / name / "ckpt.pt", map_location="cpu", weights_only=True)
+    g = make_generator(name)
+    g.load_state_dict(state["G_pm"])
+    d_m = Discriminator()
+    d_m.load_state_dict(state["D_m"])
+    torch.manual_seed(0)
+    d_init = Discriminator()
+    init_weights(d_init)
+
+    g = g.to(device).eval()
+    with torch.no_grad():
+        fakes = torch.cat([g(b.to(device)).cpu() for b in sample_photos().split(BATCH)])
+    monets = torch.stack([load(p) for p in images("monet")])
+
+    def grads(D: nn.Module, imgs: torch.Tensor) -> torch.Tensor:
+        D = D.to(device).eval()
+        out = []
+        for b in imgs.split(BATCH):
+            gr = adv_grad(D, b.to(device)).cpu()
+            # Scale each gradient to unit RMS: its size says nothing about its pattern,
+            # every image should count the same, and raw gradients are small enough
+            # (~1e-5 per pixel) for EPS to start to matter.
+            rms = gr.flatten(1).std(dim=1).clamp_min(1e-30)
+            out.append(gr / rms.view(-1, 1, 1, 1))
+        return torch.cat(out)
+
+    specs = {
+        f"{name} fakes": spectrum(fakes),
+        "grad D init": spectrum(grads(d_init, fakes)),
+        "grad D_m": spectrum(grads(d_m, fakes)),
+        "grad D_m monets": spectrum(grads(d_m, monets)),
+    }
+    print(
+        f"G_pm, D_m: runs/{name}/ckpt.pt (epoch {state['epoch']}); "
+        f"{len(fakes)} fakes, {len(monets)} Monets"
+    )
+    print_table(specs)
+    path = RUNS / name / "fft_grad.png"
+    save_panels(specs, path)
+    print(path)
+
+
+def main(argv: list[str]):
+    device = "mps" if torch.backends.mps.is_available() else "cpu"
+    if "--grad" in argv:
+        grad_main(argv, device)
+    else:
+        spectra_main(argv, device)
 
 
 def selftest():
@@ -267,7 +364,47 @@ def selftest():
         f"corner, a log drop of {math.log(2):.3f}, not {diff:.3f}: average the power "
         "over the images, then take the log"
     )
-    print("fft_check selftest OK")
+    print("spectrum OK")
+
+    # adv_grad with a 1x1-conv "D" whose gradient is known by hand: score = w . x at
+    # every pixel, loss = mean((score - 1) ** 2) over all M scores, so
+    # d loss / d x = 2 * (score - 1) / M * w.
+    D = nn.Conv2d(3, 1, 1, bias=False)
+    with torch.no_grad():
+        D.weight.copy_(torch.tensor([0.5, -1.0, 2.0]).view(1, 3, 1, 1))
+    x = torch.rand(2, 3, 8, 8) * 2 - 1
+    gr = adv_grad(D, x)
+    assert isinstance(gr, torch.Tensor), (
+        f"adv_grad returned a {type(gr).__name__}: torch.autograd.grad returns a tuple "
+        "with one gradient per input; return the gradient itself"
+    )
+    assert gr.shape == x.shape, (
+        f"gradient shape {tuple(gr.shape)}, expected {tuple(x.shape)}: the gradient "
+        "with respect to the image"
+    )
+    assert not x.requires_grad, (
+        "adv_grad switched on requires_grad on the caller's tensor: work on "
+        "x.detach().requires_grad_(), a new tensor"
+    )
+    with torch.no_grad():
+        score, w = D(x), D.weight
+        m = score.numel()
+        want = 2 * (score - 1) / m * w
+        as_fake = 2 * score / m * w
+    assert not torch.allclose(gr, as_fake, atol=1e-6), (
+        "this is the gradient of 'D should call it fake' (target 0); G wants D to "
+        "call its fakes real: real=True"
+    )
+    assert not torch.allclose(gr, want * m, atol=1e-5), (
+        f"the gradient is {m}x too big, as from a summed loss: use compute_lsgan_loss "
+        "(a mean), as train_step does"
+    )
+    assert torch.allclose(gr, want, atol=1e-6), (
+        "the gradient differs from the hand-computed one: the loss should be "
+        "compute_lsgan_loss(D(image), real=True), differentiated with respect to the "
+        "image"
+    )
+    print("adv_grad OK\nfft_check selftest OK")
 
 
 if __name__ == "__main__":
