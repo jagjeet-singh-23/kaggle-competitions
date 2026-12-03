@@ -516,6 +516,16 @@ bina aug ke naapa):
 - **DiffAugment bina color** (agla prastaav): `--diffaug translation,cutout`. Probe
   mein in dono ne D ki pehchaan lagbhag nahi giraayi (0.003, -0.002), aur translation
   hi D ke lattice ko G ke pixels se alag karta hai. Sawaal: kya rang waapas Monet jaisa
-  aata hai, aur dots kam rehte hain? Run se pehle prediction likho.
+  aata hai, aur dots kam rehte hain?
+  - Run: `caffeinate -ims ../guard.sh python3 -u train.py --name nocolor --pool 50
+    --diffaug translation,cutout` (~8.5 ghante; pehle ~8 GB available dekh lo, Zen band).
+  - Prediction (2026-12-03, run se pehle), criteria `diffaug` jaise:
+    1. MiFID, e22-29 ka mean, pool ke 101.74 se: behtar < 97.74, barabar 97.74-105.74,
+       kharab > 105.74. **Prediction: thoda kharab, +4-5 points, yaani mean
+       105.7-106.7.** Faisla do hisson mein: category "kharab" (> 105.74) sahi hai ya
+       nahi, aur mean 105.7-106.7 ke andar hai ya nahi.
+    2. Dots: MiFID ke sabse achhe epoch ke 6 k = 64/128 ratios, pool e027 (7.8, 10.2,
+       25.5, 60.0, 33.2, 426.3) se. Kam se kam 4 ratios pool ke aadhe se neeche ho toh
+       "kam", dugne se upar ho toh "zyada", baaki sab "barabar". **Prediction: barabar.**
 - `LAMBDA_CYC`, `LAMBDA_ID` aur epochs/steps badal ke dekho.
 - Kaggle ke free GPU par training: wahan ki speed naap ke Mac (~1 it/s) se compare karo.
