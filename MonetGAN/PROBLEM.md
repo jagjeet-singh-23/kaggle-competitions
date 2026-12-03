@@ -64,6 +64,7 @@ taraf biased rehta hai.
 | `train.py` | loop, Adam, LR decay, checkpoint/resume, samples, log | ready, sirf **`train_step()` TODO** |
 | `generate.py` | checkpoint (ya `--epoch` se kisi epoch ka G_pm) se `images.zip` | ready |
 | `mifid.py` | local MiFID | ready |
+| `score_epochs.sh` | kai epochs ka MiFID (`runs/<name>/mifid_epochs.txt`), sirf best epoch ka zip rakhta hai, phir `fft_check.py` | ready |
 | `submit/` | Kaggle kernel: private dataset `jagjeetsingh23/monetgan-weights` (e028.pt, model.py, data.py) se `images.zip` | ready |
 | `pool.py` | image pool (pehla experiment, `train.py --pool 50`) | tum (`ImagePool.query`, aur `train_step` mein pool) |
 | `diffaug.py` | DiffAugment: D ke har input par color, translation, cutout (`train.py --diffaug`) | ready, `translation()` aur `train_step` mein aug tumne likhe |
@@ -423,8 +424,9 @@ unit RMS par scale kiya, phir spectrum nikala.
        - Seema: yeh 300 Monets training ke hi hain, toh 0.866 mein kuch yaad rakhna bhi
          ho sakta hai. Bina aug wale D ka e11 checkpoint nahi hai (pool ka sirf e29 ka hai),
          toh "aug ke bina D kitna tez hota" iska seedha comparison nahi hai.
-    5. Epochs 22-29 score karo aur `pool` se compare karo. Phir
-       `python3 fft_check.py base:28 pool:27 diffaug:NN` aur
+    5. Epochs 22-29 score karo aur `pool` se compare karo:
+       `caffeinate -ims sh score_epochs.sh diffaug 22 23 24 25 26 27 28 29` (~1 ghanta;
+       aakhir mein `fft_check.py base:28 pool:27 diffaug:<best>` bhi chalata hai). Phir
        `python3 fft_check.py --grad diffaug` chalao.
 - `LAMBDA_CYC`, `LAMBDA_ID` aur epochs/steps badal ke dekho.
 - Kaggle ke free GPU par training: wahan ki speed naap ke Mac (~1 it/s) se compare karo.
