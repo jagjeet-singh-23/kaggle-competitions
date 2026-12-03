@@ -317,6 +317,90 @@ unit RMS par scale kiya, phir spectrum nikala.
 - Pehle ka mera tark "k = 32/96 par dots nahi, isliye D par halka shak" galat tha.
   D wahan sabse zyada dhakel-ta hai, bas G wahan follow nahi karta.
 
+**`diffaug`** (2026-11-28 se 12-03): sab kuch `pool` jaisa (`--pool 50`, transpose G),
+saath mein `--diffaug color,translation,cutout`. D ka har input aug se guzarta hai.
+guard.sh ne run do baar roka (e12 s100, e16 s600), dono baar Zen ki wajah se. Dono baar
+`ckpt.pt` se resume hua, aur pool do baar khaali shuru hua.
+
+| epoch | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 |
+|---|---|---|---|---|---|---|---|---|
+| pool | 104.01 | 107.41 | 104.44 | 99.44 | 102.27 | **96.83** | 102.32 | 97.23 |
+| diffaug | 123.09 | 132.59 | 122.73 | 120.13 | 125.67 | 118.79 | 116.41 | **110.32** |
+
+| epochs 22-29 | base | pool | resize | diffaug |
+|---|---|---|---|---|
+| sabse achha | 107.52 | **96.83** | 96.86 | 110.32 |
+| average | 115.89 | **101.74** | 106.57 | 121.22 |
+| sabse bura | 121.92 | 107.41 | 113.51 | 132.59 |
+| sd | 4.36 | 3.68 | 6.23 | 6.59 |
+| har epoch ka slope | -0.40 | -1.11 | -1.96 | -2.10 |
+
+- Chaaron runs mein sabse kharab, base se bhi. 8 mein se 6 epochs bina badle photos
+  (117.47) se bhi kharab hain. Sabse achha epoch (e029, 110.32) pool ke sabse bure
+  epoch (107.41) se bhi kharab hai.
+- MiFID aakhir tak gir raha tha (e023 132.59 se e029 110.32, -2.10 har epoch). Lekin
+  resize ka slope bhi itna hi tha, aur sd ~6.6 hai. Toh "aur epochs milte toh aage nikal
+  jaata" ka saboot kamzor hai.
+- Losses (e029) pool ke muqable: D 0.383 vs 0.289, adv 0.803 vs 1.006, `cyc` 0.190 vs
+  0.201 (chaaron mein sabse kam). 4 fixed photos ke samples mein diffaug photo ke rang
+  aur gehra contrast rakhta hai, jabki pool Monet ke halke palette ki taraf jaata hai.
+  Step 4a ke probe ne dikhaya tha ki color aug D ki rang wali pehchaan dhundhli karta
+  hai. Toh G par rang badalne ka dabaav kam tha. MiFID ke kharab hone ki yahi sabse
+  sambhav wajah hai, lekin yeh ek hi run par tika hai.
+
+FFT, sabse achha epoch:
+
+| (ky, kx) | photos | base e028 | pool e027 | resize e027 | diffaug e029 |
+|---|---|---|---|---|---|
+| (0, 64) | 1.5 | 3.3 | 7.8 | 8.4 | 2.7 |
+| (64, 0) | 1.9 | 4.2 | 10.2 | 10.0 | 4.2 |
+| (64, 64) | 0.8 | 11.0 | 25.5 | 4.2 | 2.7 |
+| (0, 128) | 1.2 | 39.8 | 60.0 | 15.7 | 29.7 |
+| (128, 0) | 1.3 | 45.4 | 33.2 | 23.3 | 28.7 |
+| (128, 128) | 1.5 | 33.4 | 426.3 | 35.7 | 15.7 |
+| k = 32/96 | 1.2-2.3 | 1.7-2.0 | 1.1-2.0 | 1.3-2.0 | 1.8-2.8 |
+
+- Teeno transpose runs mein diffaug ka grid sabse kamzor hai. k = 64 par yeh photos ke
+  kareeb hai (2.7-4.2). k = 128 par ab bhi 15.7-29.7 hai.
+- Samples dekh kar maine baadlon mein "jaali" bataayi thi. FFT ke hisaab se woh jaali
+  fixed jagah par nahi hai, toh woh grid nahi, koi aur texture hai.
+
+D ka gradient (`fft_check.py --grad diffaug`, `ckpt.pt` training ke aakhir ka, D_m
+bina aug ke naapa):
+
+| (ky, kx) | diffaug fakes | grad D init | grad D_m | grad D_m monets |
+|---|---|---|---|---|
+| (0, 64) | 2.7 | 2.1 | 19.7 | 16.6 |
+| (64, 0) | 4.2 | 2.5 | 26.8 | 19.9 |
+| (64, 64) | 2.7 | 1.5 | 31.1 | 26.9 |
+| (0, 128) | 29.7 | 1.9 | 12.6 | 11.8 |
+| (128, 0) | 28.7 | 5.9 | 22.5 | 27.9 |
+| (128, 128) | 15.7 | 2.0 | 16.0 | 20.7 |
+| (0, 32) | 1.8 | 2.5 | 3.4 | 2.7 |
+| (32, 0) | 2.2 | 2.1 | 25.8 | 18.3 |
+| (0, 96) | 2.8 | 4.2 | 3.1 | 2.4 |
+| (96, 0) | 2.1 | 2.2 | 7.5 | 5.9 |
+
+- D_m ka lattice gaya nahi. k = 64/128 par 12.6-31.1 hai, jabki resize mein 5.0-16.0
+  tha. Toh grid isliye kam nahi hua ki D ne dhakelna band kar diya.
+- Fark yeh hai ki G tak dhakka translation se hokar pahunchta hai. Har step par image
+  (dy, dx) ∈ [-32, 32] se khisakti hai, toh D ka lattice G ke pixels ke hisaab se har
+  baar alag phase par aata hai. Period 2 ya 4 ke liye 65 shifts ka average 16 ya 32
+  poore chakkar aur ek bachi hui value hai, yaani har direction mein seedhe dhakke ka
+  sirf ~1/65. Isliye D ka lattice G ke liye ek tay dhakka nahi, shor ban jaata hai.
+- k = 128 ab bhi bacha hai. ConvTranspose2d init par hi k = 128 par grid banata hai, aur
+  ise hatane ke liye ab G ko koi dhakka nahi mila.
+- Ek shak abhi bhi hai: diffaug ka G photo ko kam badalta hai, toh dots kam hone ki wajah
+  bas D ka kamzor asar bhi ho sakti hai. `--diffaug translation,cutout` (bina color) wala
+  run in dono ko alag karega.
+
+- Predictions pehle likhi gayi thin (step 3), aur unke criteria numbers aane se pehle tay
+  hue the:
+  1. "MiFID kharab hoga" (average > 105.74): average 121.22. **Sahi.**
+  2. "Dots zyada honge" (6 mein se kam se kam 4 ratios pool e027 ke dugne se upar):
+     5 ratios pool ke aadhe se neeche hain, yaani "kam". (0, 128) par 29.7 vs aadha
+     30.0 kinaare par hai, lekin uske bina bhi 4 hain. **Galat.**
+
 ## Aage ke experiments (ek baar mein ek, har baar MiFID ke saath)
 
 - **Image pool** (`pool.py`, ho gaya): D ko 50 purani fake images ke buffer se train
@@ -346,7 +430,8 @@ unit RMS par scale kiya, phir spectrum nikala.
     - sab 2.5 se kam hon toh "nahi",
     - 1-2 par ho toh faisla nahi.
   - Prediction (2026-11-28, pehle likhi): "D ke gradient mein dots honge".
-- **DiffAugment** (agla, design 2026-11-28 ko approve hua): D ke input par
+- **DiffAugment** (ho gaya, design 2026-11-28 ko approve hua; nateeja upar Results
+  mein): D ke input par
   differentiable augmentation. 300 paintings bahut kam hain, aur D unhe ratne lagta
   hai.
   - Kyun: asli maqsad MiFID hai. Saath mein dekhna hai ki translation D ki 8 px wali
@@ -428,5 +513,9 @@ unit RMS par scale kiya, phir spectrum nikala.
        `caffeinate -ims sh score_epochs.sh diffaug 22 23 24 25 26 27 28 29` (~1 ghanta;
        aakhir mein `fft_check.py base:28 pool:27 diffaug:<best>` bhi chalata hai). Phir
        `python3 fft_check.py --grad diffaug` chalao.
+- **DiffAugment bina color** (agla prastaav): `--diffaug translation,cutout`. Probe
+  mein in dono ne D ki pehchaan lagbhag nahi giraayi (0.003, -0.002), aur translation
+  hi D ke lattice ko G ke pixels se alag karta hai. Sawaal: kya rang waapas Monet jaisa
+  aata hai, aur dots kam rehte hain? Run se pehle prediction likho.
 - `LAMBDA_CYC`, `LAMBDA_ID` aur epochs/steps badal ke dekho.
 - Kaggle ke free GPU par training: wahan ki speed naap ke Mac (~1 it/s) se compare karo.
