@@ -67,6 +67,7 @@ taraf biased rehta hai.
 | `submit/` | Kaggle kernel: private dataset `jagjeetsingh23/monetgan-weights` (e028.pt, model.py, data.py) se `images.zip` | ready |
 | `pool.py` | image pool (pehla experiment, `train.py --pool 50`) | tum (`ImagePool.query`, aur `train_step` mein pool) |
 | `diffaug.py` | DiffAugment: D ke har input par color, translation, cutout (`train.py --diffaug`) | ready, `translation()` aur `train_step` mein aug tumne likhe |
+| `dprobe.py` | D underfit probe: frozen D_m ka AUC (real Monets vs fakes), bina aug aur har DiffAugment op ke saath | ready |
 | `fft_check.py` | checkerboard ki jaanch: photos aur G outputs ka average power spectrum, peak ratio table aur `runs/<aakhri run>/fft_spectra.png`; `--init` bina training wale G ke liye (`runs/fft_init.png`); `--grad <run>` D_m ke gradient ke liye (`runs/<run>/fft_grad.png`) | ready, `spectrum()` aur `adv_grad()` tumne likhe |
 
 Har file mein `--selftest` hai. Commands `MonetGAN/` folder se chalao, aur venv repo root
@@ -372,13 +373,56 @@ unit RMS par scale kiya, phir spectrum nikala.
     1. `diffaug.py` mein `translation()`, phir `python3 diffaug.py --selftest`.
     2. `train.py:train_step` mein teeno D calls par `aug` lagao ("DiffAugment" comment
        dekho), phir `python3 train.py --selftest`.
-    3. Prediction likho, run se pehle:
-       - MiFID (e22-29) pool se behtar hoga, barabar ya kharab?
-       - k = 64/128 ke dots kam honge?
+    3. Prediction, run se pehle (2026-11-28), criteria numbers aane se pehle tay:
+       - MiFID, e22-29 ka mean, pool ke 101.74 se: behtar < 97.74, barabar
+         97.74-105.74, kharab > 105.74. **Prediction: kharab.**
+       - Dots: MiFID ke sabse achhe epoch ke 6 k = 64/128 ratios, pool e027 (7.8, 10.2,
+         25.5, 60.0, 33.2, 426.3) se. Kam se kam 4 ratios pool ke aadhe se neeche ho toh
+         "kam", dugne se upar ho toh "zyada", baaki sab "barabar". **Prediction: zyada.**
     4. `python3 train.py --smoke --diffaug color,translation,cutout`, phir full run:
        `caffeinate -ims ../guard.sh python3 -u train.py --name diffaug --pool 50 --diffaug color,translation,cutout`
        (transpose G, ~8.5 ghante). Din mein chalana ho toh pehle available memory
        dekh lo.
+    4a. D underfit probe (2026-11-29, criteria numbers aane se pehle tay). e11 par
+       diffaug ka D loss ~0.49 tha, jabki andhe D ka 0.5 hota hai (pool 0.41). Sawaal:
+       kaunsa op D ki pehchaan sabse zyada bigaadta hai?
+       - G_pm aur D_m dono `runs/diffaug/ckpt_e011.pt` se (e11 ka end; ckpt.pt resume
+         ke baad overwrite ho jaata hai). 300 Monets, aur `sample_photos()` ke 200 photos
+         ke fakes.
+       - Har image ka score: D_m ke 30x30 patch scores ka mean. AUC = random real Monet
+         ko random fake se zyada score milne ki probability (0.5 = andha, 1 = perfect).
+       - Policies: none, color, translation, cutout, aur teeno saath (training jaisa).
+         Har aug ke 4 draws, har draw ka AUC, phir average; seeds 0, 1, 2.
+       - Drop = AUC(none) - AUC(op). Color ka drop teeno seeds mein sabse bada ho toh
+         **sahi**, koi aur op teeno mein sabse bada ho toh **galat**, warna **undecided**.
+       - Pehle se pata: training mein har image par cutout laga tha, toh D ne bina box ki
+         image kabhi nahi dekhi. "none" phir bhi reference hai.
+       - **Prediction: color sabse zyada giraayega.**
+       - `../guard.sh python3 dprobe.py` (training run ke saath nahi: dono milkar memory
+         guard ki seema ke neeche le jaate hain).
+       - **Nateeja** (2026-11-29, `runs/diffaug/dprobe_e011.txt`):
+
+         | policy | AUC | seeds | drop | real score | fake score |
+         |---|---|---|---|---|---|
+         | none | 0.866 | | | 0.897 | 0.588 |
+         | color | 0.798 | 0.794-0.801 | **0.068** | 0.885 | 0.610 |
+         | translation | 0.862 | 0.856-0.868 | 0.003 | 0.836 | 0.618 |
+         | cutout | 0.868 | 0.867-0.870 | -0.002 | 0.838 | 0.541 |
+         | teeno (training jaisa) | 0.805 | 0.802-0.808 | 0.061 | 0.780 | 0.610 |
+
+         Teeno seeds mein sabse bada drop color ka: **prediction sahi**.
+       - D andha nahi hai: bina aug AUC 0.866, training jaisi aug ke saath 0.805. D loss
+         0.5 ke paas isliye hai ki aug patch scores ko bikhra deta hai, isliye nahi ki D
+         farak nahi kar pata.
+       - Teeno ops ka drop (0.061) lagbhag poora color se aata hai. Translation aur cutout
+         D ki pehchaan ko nahi chhoote: cutout real aur fake dono ke score giraata hai
+         (0.897 -> 0.838, 0.588 -> 0.541), lekin order wahi rehta hai.
+       - Color ke saath fake ka score badhta hai (0.588 -> 0.610) aur real ka thoda girta
+         hai: D apne faisle ka kuch hissa rang se leta hai, aur color aug use dhundhla
+         karta hai.
+       - Seema: yeh 300 Monets training ke hi hain, toh 0.866 mein kuch yaad rakhna bhi
+         ho sakta hai. Bina aug wale D ka e11 checkpoint nahi hai (pool ka sirf e29 ka hai),
+         toh "aug ke bina D kitna tez hota" iska seedha comparison nahi hai.
     5. Epochs 22-29 score karo aur `pool` se compare karo. Phir
        `python3 fft_check.py base:28 pool:27 diffaug:NN` aur
        `python3 fft_check.py --grad diffaug` chalao.
