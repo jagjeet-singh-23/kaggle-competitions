@@ -1,4 +1,5 @@
-"""CycleGAN training, photo <-> Monet, on the Mac mini's MPS.
+"""CycleGAN training, photo <-> Monet, on the Mac mini's MPS or a CUDA GPU (Kaggle:
+kaggle_train/).
 
 The loop, optimizers, LR schedule, checkpoints and samples are ready. Your part is
 train_step(), the actual heart of the GAN. Finish model.py first.
@@ -224,6 +225,11 @@ def lr_at(epoch, epochs, decay_from):
     return LR * min(1.0, (epochs - epoch) / max(1, epochs - decay_from))
 
 
+def pick_device(cuda: bool, mps: bool) -> str:
+    """CUDA if there is one (Kaggle), then the Mac's MPS, then the CPU."""
+    return "cuda" if cuda else "mps" if mps else "cpu"
+
+
 def forever(loader):
     while True:
         yield from loader
@@ -284,7 +290,11 @@ def main():
             64,
         )
 
-    device = "mps" if torch.backends.mps.is_available() else "cpu"
+    device = pick_device(torch.cuda.is_available(), torch.backends.mps.is_available())
+    if device == "cuda":
+        # The input is always the same size, so cuDNN can time its conv algorithms once
+        # and keep the fastest. The math stays the same.
+        torch.backends.cudnn.benchmark = True
     out = RUNS / args.name
     if args.smoke:
         # A throwaway check: start fresh every time. Resuming would pick up the last
@@ -399,6 +409,12 @@ def main():
 def selftest():
     """One train_step on CPU, with small networks (ch=8, 2 blocks) and 64x64 random
     images."""
+    assert pick_device(cuda=True, mps=True) == "cuda", "CUDA comes first (Kaggle)"
+    assert pick_device(cuda=True, mps=False) == "cuda"
+    assert pick_device(cuda=False, mps=True) == "mps"
+    assert pick_device(cuda=False, mps=False) == "cpu"
+    print("pick_device OK")
+
     torch.manual_seed(0)
     nets = build(ch=8, n_blocks=2)
     for net in nets.values():

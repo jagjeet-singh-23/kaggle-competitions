@@ -66,6 +66,7 @@ taraf biased rehta hai.
 | `mifid.py` | local MiFID | ready |
 | `score_epochs.sh` | kai epochs ka MiFID (`runs/<name>/mifid_epochs.txt`), sirf best epoch ka zip rakhta hai, phir `fft_check.py` | ready |
 | `submit/` | Kaggle kernel: private dataset `jagjeetsingh23/monetgan-weights` (e028.pt, model.py, data.py) se `images.zip` | ready |
+| `kaggle_train/` | Kaggle GPU par training: `upload_code.sh` code ko private dataset `monetgan-code` mein daalta hai, `kernel.py` usse `train.py ARGS` chalata hai (11.5 h timeout); `test_upload.sh` nakli CLI se test | ready |
 | `pool.py` | image pool (pehla experiment, `train.py --pool 50`) | tum (`ImagePool.query`, aur `train_step` mein pool) |
 | `diffaug.py` | DiffAugment: D ke har input par color, translation, cutout (`train.py --diffaug`) | ready, `translation()` aur `train_step` mein aug tumne likhe |
 | `dprobe.py` | D underfit probe: frozen D_m ka AUC (real Monets vs fakes), bina aug aur har DiffAugment op ke saath | ready |
