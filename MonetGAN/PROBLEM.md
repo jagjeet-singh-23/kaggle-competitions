@@ -626,4 +626,32 @@ D ka gradient (`fft_check.py --grad nocolor`, `ckpt.pt`, D_m bina aug ke naapa):
        25.5, 60.0, 33.2, 426.3) se. Kam se kam 4 ratios pool ke aadhe se neeche ho toh
        "kam", dugne se upar ho toh "zyada", baaki sab "barabar". **Prediction: barabar.**
 - `LAMBDA_CYC`, `LAMBDA_ID` aur epochs/steps badal ke dekho.
-- Kaggle ke free GPU par training: wahan ki speed naap ke Mac (~1 it/s) se compare karo.
+- **Lambi training, Kaggle T4** (2026-12-05). Sawaal: pool ki recipe (batch 1,
+  `--pool 50`, baaki sab wahi) 30 ki jagah 54 epochs chale toh MiFID behtar hota hai?
+  - Code `kaggle_train/` mein: `upload_code.sh push` paanch modules aur `CODE_VERSION`
+    private dataset `monetgan-code` mein daalta hai, aur `kaggle kernels push -p
+    kaggle_train` T4 par `train.py ARGS` chalata hai (11.5 h timeout).
+  - Speed test `kspeed` (1 epoch, git 70162c3):
+    - Kaggle ne 2x Tesla T4 diye. train.py ek hi use karta hai, kyunki batch 1 do GPUs
+      mein baanta nahi ja sakta.
+    - 1000 steps 708 s mein. Pehli row (warm-up) ke baad median **1.43 it/s**, yaani Mac
+      (~1.0) se 1.43 guna. fp32 mein T4 Mac ke GPU se bahut aage nahi hai; AMP (fp16)
+      bada farak laata, lekin recipe badal deta.
+    - Pehla batch run (v1) cancel hua: notebook ka editor kholte hi draft session shuru
+      hua aur usne batch run rok diya. **Batch run ke dauran notebook sirf view mode mein
+      kholo, Edit mein nahi.** Speed usi draft session ke run se li: console se copy kiya
+      `runs/kspeed/log.csv`, aur uska `CODE_VERSION` local staged copy se byte-byte same tha.
+    - torch version: kpool ke log se bharna hai.
+  - E: ek epoch ~709 s (1000/1.43 + 10 s sample aur saves ke). 11 h mein **E = 54**,
+    `--decay-from 27`. Output ~2.7 GB, 112 files: Kaggle ki seemaon ke andar.
+    - Plan ki seema E >= 60 thi (pool ke 30 ka dugna). 54 us se kam tha, phir bhi ek
+      session chuna: do sessions (resume, ~20 h quota) aur AMP abhi nahi.
+  - Run: `kaggle_train/kernel.py` mein `ARGS = ["--name", "kpool", "--pool", "50",
+    "--epochs", "54", "--decay-from", "27"]`, phir `kaggle kernels push -p kaggle_train`
+    (~10.6 h). Score: `caffeinate -ims sh score_epochs.sh kpool 46 47 48 49 50 51 52 53`.
+  - Prediction (2026-12-05, run se pehle), criteria pehle jaise:
+    1. MiFID, e46-53 ka mean, pool ke 101.74 se: behtar < 97.74, barabar 97.74-105.74,
+       kharab > 105.74. **Prediction: behtar.**
+    2. Dots: MiFID ke sabse achhe epoch ke 6 k = 64/128 ratios, pool e027 (7.8, 10.2,
+       25.5, 60.0, 33.2, 426.3) se. Kam se kam 4 ratios pool ke aadhe se neeche ho toh
+       "kam", dugne se upar ho toh "zyada", baaki sab "barabar". **Prediction: barabar.**

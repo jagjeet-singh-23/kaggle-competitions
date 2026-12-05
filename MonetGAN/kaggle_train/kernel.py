@@ -39,7 +39,7 @@ import time
 from collections.abc import Mapping
 from pathlib import Path
 
-ARGS = ["--name", "kspeed", "--pool", "50", "--epochs", "1"]
+ARGS = ["--name", "kpool", "--pool", "50", "--epochs", "54", "--decay-from", "27"]
 TIMEOUT_H = 11.5
 INPUT = Path(os.environ.get("KAGGLE_INPUT", "/kaggle/input"))
 WORKING = Path(os.environ.get("KAGGLE_WORKING", "/kaggle/working"))
@@ -159,7 +159,7 @@ def selftest():
     assert run_args({"MONETGAN_ARGS": "--smoke"}) == ["--smoke"]
     print("run_args OK")
 
-    assert run_name(ARGS) == "kspeed"
+    assert run_name(["--name", "kspeed", "--epochs", "1"]) == "kspeed"
     assert run_name(["--smoke"]) == "smoke"
     assert run_name(["--pool", "50"]) == "base", "train.py's default --name"
     print("run_name OK")
