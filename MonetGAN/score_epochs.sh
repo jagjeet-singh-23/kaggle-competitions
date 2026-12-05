@@ -32,7 +32,12 @@ for e in "$@"; do
     if [ "$(unzip -l "$zip" 2>/dev/null | tail -1 | awk '{print $2}')" != 7038 ]; then
         $GUARD $PY generate.py --name "$name" --epoch "$e"
     fi
-    s=$($GUARD $PY mifid.py "$zip" 2>/dev/null | grep '^MiFID')
+    # mifid.py's stderr (its progress and any guard message) stays visible: with it
+    # sent to /dev/null, a guard kill stopped the script with no word of why.
+    s=$($GUARD $PY mifid.py "$zip" | grep '^MiFID') || {
+        echo "e$ee: no MiFID score from mifid.py (guard kill? see its stderr above)" >&2
+        exit 1
+    }
     echo "e$ee $s" | tee -a "$out"
 done
 best=$(sort -k3 -n "$out" | head -1 | cut -c2-4)
