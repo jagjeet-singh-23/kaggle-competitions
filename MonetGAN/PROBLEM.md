@@ -401,6 +401,101 @@ bina aug ke naapa):
      5 ratios pool ke aadhe se neeche hain, yaani "kam". (0, 128) par 29.7 vs aadha
      30.0 kinaare par hai, lekin uske bina bhi 4 hain. **Galat.**
 
+**`nocolor`** (2026-12-03): sab kuch `diffaug` jaisa, bas `--diffaug translation,cutout`
+(color nahi). Run mein ek bhi guard kill nahi hua, toh pool beech mein kabhi khaali nahi
+hua. Scoring ke dauraan e027 par guard ne `mifid.py` ko roka (Zen khula tha, mifid
+available memory ko ~1.7 GB tak le jaata hai). Tab `score_epochs.sh` mifid ka stderr phenk
+deti thi, isliye kill ka koi nishaan nahi bacha. Ab stderr dikhta hai, aur script epoch
+ka naam batakar rukti hai. e027 dobara score kiya: 114.00 (guard 2/3 strikes tak gaya).
+
+| epoch | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 |
+|---|---|---|---|---|---|---|---|---|
+| pool | 104.01 | 107.41 | 104.44 | 99.44 | 102.27 | **96.83** | 102.32 | 97.23 |
+| diffaug | 123.09 | 132.59 | 122.73 | 120.13 | 125.67 | 118.79 | 116.41 | **110.32** |
+| nocolor | **109.70** | 110.24 | 112.15 | 115.20 | 111.38 | 114.00 | 113.00 | 111.54 |
+
+| epochs 22-29 | pool | diffaug | nocolor |
+|---|---|---|---|
+| sabse achha | **96.83** | 110.32 | 109.70 |
+| average | **101.74** | 121.22 | 112.15 |
+| sabse bura | 107.41 | 132.59 | 115.20 |
+| sd | 3.68 | 6.59 | 1.85 |
+| har epoch ka slope | -1.11 | -2.10 | +0.34 |
+
+- Color hatane se diffaug ke 19.48 points ke nuksaan mein se 9.07 waapas aaye. Baaki
+  10.41 points translation aur cutout ki wajah se hain. Nocolor ka sabse achha epoch
+  (109.70) bhi pool ke sabse bure (107.41) se kharab hai. Base (115.89) aur bina badle
+  photos (117.47) se yeh behtar hai.
+- Slope +0.34 aur sd 1.85 ka matlab hai ki MiFID e22 se hi ek jagah ruka hua hai. Diffaug
+  ke liye "aur epochs milte toh sudharta" wala tark kamzor tha, yahan woh bilkul nahi
+  chalta.
+- Losses (e22-29 ke 80 log rows ka mean) lagbhag pool jitne ho gaye:
+
+  | | pool | diffaug | nocolor |
+  |---|---|---|---|
+  | D | 0.322 | 0.409 | 0.344 |
+  | adv | 0.938 | 0.798 | 0.958 |
+  | `cyc` | 0.226 | 0.211 | 0.223 |
+  | `id` | 0.229 | 0.212 | 0.230 |
+
+  Diffaug mein G photo ko kam badalta tha. Yahan aisa nahi hai, phir bhi MiFID 10 points
+  kharab hai. Toh translation aur cutout ka nuksaan "G kam badalta hai" se nahi aata.
+- Saavdhaani: har run ek hi seed ka hai. 10 points ka farak epochs ke beech ke shor (sd
+  1.9-6.6) se kaafi bada hai. Lekin seed badalne par kitna farak aata hai, yeh naapa nahi
+  gaya.
+
+FFT: e022 sabse achha epoch hai. e029 ke numbers neeche wale `--grad` run ke fakes se hain
+(`ckpt.pt` ka G_pm, jo `G_pm/e029.pt` jaisa hi hai):
+
+| (ky, kx) | pool e027 | diffaug e029 | nocolor e022 | nocolor e029 |
+|---|---|---|---|---|
+| (0, 64) | 7.8 | 2.7 | 13.8 | 4.0 |
+| (64, 0) | 10.2 | 4.2 | 9.9 | 4.5 |
+| (64, 64) | 25.5 | 2.7 | 17.3 | 23.6 |
+| (0, 128) | 60.0 | 29.7 | 24.1 | 17.2 |
+| (128, 0) | 33.2 | 28.7 | 82.9 | 34.4 |
+| (128, 128) | 426.3 | 15.7 | 222.6 | 48.2 |
+| k = 32/96 | 1.1-2.0 | 1.8-2.8 | 1.6-2.1 | 1.4-2.1 |
+
+- e022 aur pool e027 ke ratios hain 1.77, 0.97, 0.68, 0.40, 2.50 aur 0.52. Sirf ek pool
+  ke aadhe se neeche hai aur ek dugne se upar, yaani "barabar".
+- Lekin training ke saath dots ghatte gaye. e029 par ratios 0.51, 0.44, 0.93, 0.29, 1.04
+  aur 0.11 hain: teen aadhe se neeche hain, aur (0, 64) 0.51 par bilkul seema par hai.
+  Yeh diffaug (paanch neeche) aur pool ke beech mein hai. (128, 128), jo pool ki sabse
+  tez chot hai, dono epochs par pool se kaafi neeche hai.
+
+D ka gradient (`fft_check.py --grad nocolor`, `ckpt.pt`, D_m bina aug ke naapa):
+
+| (ky, kx) | nocolor fakes | grad D init | grad D_m | grad D_m monets | diffaug grad D_m |
+|---|---|---|---|---|---|
+| (0, 64) | 4.0 | 2.4 | 2.7 | 1.2 | 19.7 |
+| (64, 0) | 4.5 | 2.6 | 13.8 | 4.5 | 26.8 |
+| (64, 64) | 23.6 | 2.0 | 9.9 | 4.6 | 31.1 |
+| (0, 128) | 17.2 | 2.6 | 12.7 | 10.3 | 12.6 |
+| (128, 0) | 34.4 | 6.1 | 8.1 | 3.9 | 22.5 |
+| (128, 128) | 48.2 | 2.1 | 3.6 | 2.8 | 16.0 |
+| (0, 32) | 1.6 | 2.5 | 2.9 | 2.4 | 3.4 |
+| (32, 0) | 2.1 | 2.1 | 3.7 | 4.9 | 25.8 |
+| (0, 96) | 1.4 | 4.3 | 1.9 | 1.6 | 3.1 |
+| (96, 0) | 2.1 | 2.3 | 2.2 | 2.0 | 7.5 |
+
+- D_m ka lattice diffaug se kamzor hai: k = 64/128 par 2.7-13.8 (diffaug 12.6-31.1), aur
+  (32, 0) par 3.7 (diffaug 25.8). Asli Monets par bhi yeh kam hai (1.2-10.3). Color aug
+  D ke lattice ko kyon tez karega, iska mere paas koi tark nahi hai. Yeh ek hi run ka
+  numbers hai.
+- Fakes mein k = 128 ab bhi 17.2-48.2 hai. Yeh wahi baat hai jo diffaug mein thi:
+  ConvTranspose2d ka init wala grid hataane ke liye G ko koi tay dhakka nahi milta.
+
+- Predictions pehle likhi gayi thin (2026-12-03, run se pehle):
+  1. MiFID: mean 112.15.
+     - Category "kharab" (> 105.74): **sahi.**
+     - Range 105.7-106.7: **galat.** Asal nuksaan +10.41 hai, andaaze (+4-5) ke dugne se
+       bhi zyada.
+  2. Dots "barabar": e022 par ek ratio aadhe se neeche hai aur ek dugne se upar, toh
+     **sahi.** Lekin e029 par yahi run "kam" ke kinaare par hai (teen neeche, ek 0.51).
+     Faisla is baat par tika hai ki criteria ne kaunsa epoch chuna.
+- Dono DiffAugment runs pool se kharab hain, toh baseline `pool` hi rehta hai.
+
 ## Aage ke experiments (ek baar mein ek, har baar MiFID ke saath)
 
 - **Image pool** (`pool.py`, ho gaya): D ko 50 purani fake images ke buffer se train
@@ -513,7 +608,9 @@ bina aug ke naapa):
        `caffeinate -ims sh score_epochs.sh diffaug 22 23 24 25 26 27 28 29` (~1 ghanta;
        aakhir mein `fft_check.py base:28 pool:27 diffaug:<best>` bhi chalata hai). Phir
        `python3 fft_check.py --grad diffaug` chalao.
-- **DiffAugment bina color** (agla prastaav): `--diffaug translation,cutout`. Probe
+- **DiffAugment bina color** (ho gaya, nateeja upar Results mein, `nocolor`): mean MiFID
+  112.15, pool se 10.41 kharab. Color ne diffaug ke nuksaan ka lagbhag aadha diya tha.
+  `--diffaug translation,cutout`. Probe
   mein in dono ne D ki pehchaan lagbhag nahi giraayi (0.003, -0.002), aur translation
   hi D ke lattice ko G ke pixels se alag karta hai. Sawaal: kya rang waapas Monet jaisa
   aata hai, aur dots kam rehte hain?
