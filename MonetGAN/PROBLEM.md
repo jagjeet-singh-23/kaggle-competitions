@@ -497,6 +497,70 @@ D ka gradient (`fft_check.py --grad nocolor`, `ckpt.pt`, D_m bina aug ke naapa):
      Faisla is baat par tika hai ki criteria ne kaunsa epoch chuna.
 - Dono DiffAugment runs pool se kharab hain, toh baseline `pool` hi rehta hai.
 
+**`kpool`** (2026-12-06): pool ki recipe (batch 1, `--pool 50`, baaki sab wahi), bas 30
+ki jagah 54 epochs aur `--decay-from 27`. Training Kaggle T4 par (git 70162c3, 11.07 h),
+scoring Mac par, pehle jaisi. Dono runs ke aakhri 8 epochs lr decay ke aakhri hisse mein
+hain: pool 1.07e-4 se 1.33e-5, kpool 5.93e-5 se 7.41e-6.
+
+| epoch | 46 | 47 | 48 | 49 | 50 | 51 | 52 | 53 |
+|---|---|---|---|---|---|---|---|---|
+| kpool | 101.01 | 91.87 | 95.74 | 97.67 | 95.19 | 91.17 | 90.30 | **89.83** |
+
+| aakhri 8 epochs | pool (e22-29) | kpool (e46-53) |
+|---|---|---|
+| sabse achha | 96.83 | **89.83** |
+| average | 101.74 | **94.10** |
+| sabse bura | 107.41 | 101.01 |
+| sd | 3.68 | 3.97 |
+| har epoch ka slope | -1.11 | -1.22 |
+
+- Average 7.64 points behtar. kpool ke 8 mein se 6 epochs pool ke sabse achhe epoch
+  (96.83) se bhi behtar hain, aur 89.83 ab tak ka sabse achha local MiFID hai.
+- Sabse achha epoch aakhri wala (e053) hai, aur slope -1.22 hai: lr lagbhag 0 tak aa gaya,
+  phir bhi MiFID sudharta raha.
+- Losses (e46-53 ke 80 log rows ka mean):
+
+  | | pool | kpool |
+  |---|---|---|
+  | D | 0.322 | 0.306 |
+  | adv | 0.938 | 0.974 |
+  | `cyc` | 0.226 | 0.184 |
+  | `id` | 0.229 | 0.184 |
+
+  `cyc` aur `id` ~19% kam hain. adv thoda badha aur D thoda gira, yaani D thoda zyada
+  jeet raha hai, phir bhi MiFID behtar hai. Sudhar adversarial hisse se kam, aur cycle
+  aur identity wale hisse se zyada aata dikhta hai. Yeh losses se lagaya andaaza hai,
+  naapa nahi gaya.
+- Saavdhaani: do cheezein ek saath badlin. Epochs (30k se 54k steps) aur machine (Mac ka
+  GPU se T4, alag torch). Farak 7.64 points hai, epochs ke beech ke shor (sd ~4) ka
+  lagbhag dugna. Seed aur machine ka asar naapa nahi gaya. Saaf control hoga pool ki
+  30-epoch recipe T4 par (~6.2 h quota).
+
+FFT (`fft_check.py base:28 pool:27 kpool:53`, sabse achha epoch e053):
+
+| (ky, kx) | base e028 | pool e027 | kpool e053 | kpool / pool |
+|---|---|---|---|---|
+| (0, 64) | 3.3 | 7.8 | 5.0 | 0.64 |
+| (64, 0) | 4.2 | 10.2 | 2.9 | 0.28 |
+| (64, 64) | 11.0 | 25.5 | 9.3 | 0.36 |
+| (0, 128) | 39.8 | 60.0 | 9.3 | 0.15 |
+| (128, 0) | 45.4 | 33.2 | 28.5 | 0.86 |
+| (128, 128) | 33.4 | 426.3 | 37.9 | 0.09 |
+| k = 32/96 | 1.7-2.0 | 1.1-2.0 | 1.1-2.0 | |
+
+- 4 ratios pool ke aadhe se neeche hain (0.28, 0.36, 0.15, 0.09), aur koi dugne se upar
+  nahi, yaani "kam". Chautha (0.36) seema 0.5 se door hai, toh faisla kinaare par nahi.
+- kpool ke dots base (bina pool) ke kareeb hain. (128, 128), jo pool ki sabse tez chot
+  thi (426.3), 37.9 par aa gayi. Yeh pata nahi ki pool e027 ki tez dots ek epoch ki baat
+  thi, ya lambi training mein G unhe dheere dheere hata deta hai. kpool ke beech ke
+  epochs ka FFT yeh bata sakta hai.
+
+- Predictions pehle likhi gayi thin (2026-12-05, run se pehle):
+  1. MiFID "behtar" (mean < 97.74): mean 94.10. **Sahi.**
+  2. Dots "barabar": 4 ratios aadhe se neeche hain, yaani "kam". **Galat.**
+- kpool ab tak ka sabse achha run hai. Upar wali saavdhaani ki wajah se, isse yeh nahi
+  kaha ja sakta ki saara 7.64 ka sudhar sirf epochs se aaya.
+
 ## Aage ke experiments (ek baar mein ek, har baar MiFID ke saath)
 
 - **Image pool** (`pool.py`, ho gaya): D ko 50 purani fake images ke buffer se train
@@ -626,7 +690,8 @@ D ka gradient (`fft_check.py --grad nocolor`, `ckpt.pt`, D_m bina aug ke naapa):
        25.5, 60.0, 33.2, 426.3) se. Kam se kam 4 ratios pool ke aadhe se neeche ho toh
        "kam", dugne se upar ho toh "zyada", baaki sab "barabar". **Prediction: barabar.**
 - `LAMBDA_CYC`, `LAMBDA_ID` aur epochs/steps badal ke dekho.
-- **Lambi training, Kaggle T4** (2026-12-05). Sawaal: pool ki recipe (batch 1,
+- **Lambi training, Kaggle T4** (ho gaya, nateeja upar Results mein, `kpool`): mean MiFID
+  94.10, pool se 7.64 behtar. (2026-12-05) Sawaal: pool ki recipe (batch 1,
   `--pool 50`, baaki sab wahi) 30 ki jagah 54 epochs chale toh MiFID behtar hota hai?
   - Code `kaggle_train/` mein: `upload_code.sh push` paanch modules aur `CODE_VERSION`
     private dataset `monetgan-code` mein daalta hai, aur `kaggle kernels push -p
@@ -641,7 +706,11 @@ D ka gradient (`fft_check.py --grad nocolor`, `ckpt.pt`, D_m bina aug ke naapa):
       hua aur usne batch run rok diya. **Batch run ke dauran notebook sirf view mode mein
       kholo, Edit mein nahi.** Speed usi draft session ke run se li: console se copy kiya
       `runs/kspeed/log.csv`, aur uska `CODE_VERSION` local staged copy se byte-byte same tha.
-    - torch version: kpool ke log se bharna hai.
+    - torch 2.11.0+cu130 (kpool ka log). Batch run mein speed 1.36 it/s nikli, draft
+      session (1.43) se ~5% kam: ek epoch ~740 s, 54 epochs ~11.1 h, timeout se ~24
+      min pehle.
+    - Chalte batch run ka log `kaggle kernels logs -f jagjeetsingh23/monetgan-train`
+      se milta hai (shuru se replay, phir live). Bina `-f` ke run ke dauran khaali aata hai.
   - E: ek epoch ~709 s (1000/1.43 + 10 s sample aur saves ke). 11 h mein **E = 54**,
     `--decay-from 27`. Output ~2.7 GB, 112 files: Kaggle ki seemaon ke andar.
     - Plan ki seema E >= 60 thi (pool ke 30 ka dugna). 54 us se kam tha, phir bhi ek
