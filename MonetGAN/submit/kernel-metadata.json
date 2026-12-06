@@ -1,0 +1,13 @@
+{
+  "id": "jagjeetsingh23/monetgan-submit",
+  "title": "MonetGAN submit",
+  "code_file": "kernel.py",
+  "language": "python",
+  "kernel_type": "script",
+  "is_private": true,
+  "enable_gpu": true,
+  "enable_internet": false,
+  "dataset_sources": ["jagjeetsingh23/monetgan-weights"],
+  "competition_sources": ["gan-getting-started"],
+  "kernel_sources": []
+}

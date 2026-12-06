@@ -1,0 +1,14 @@
+{
+  "id": "jagjeetsingh23/monetgan-train",
+  "title": "MonetGAN train",
+  "code_file": "kernel.py",
+  "language": "python",
+  "kernel_type": "script",
+  "is_private": true,
+  "enable_gpu": true,
+  "enable_internet": false,
+  "machine_shape": "NvidiaTeslaT4",
+  "dataset_sources": ["jagjeetsingh23/monetgan-code"],
+  "competition_sources": ["gan-getting-started"],
+  "kernel_sources": []
+}

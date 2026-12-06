@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Pull the competition data: BirdCLEF+ 2026 (16.1 GB), LANL Earthquake (10.4 GB),
-# Enveda CASMI-26 (3.0 GB). Portable -- bash, curl and unzip only, no kaggle CLI.
+# Enveda CASMI-26 (3.0 GB), Monet GAN (386 MB zip, 103 MB of JPEGs kept).
+# Portable -- bash, curl and unzip only, no kaggle CLI.
 #
 # The CLI buffers a whole file in RAM before writing it, which lost a 3 GB download
 # to an OOM reboot; curl -C - streams to disk and resumes.
@@ -9,12 +10,18 @@
 # call 403s. Kaggle serves large files zipped even when the URL ends .csv, so
 # everything lands as .zip and is expanded here.
 #
-#   ./fetch_data.sh                 # all three
-#   ./fetch_data.sh molecule        # just one (molecule | birdclef | lanl)
+#   ./fetch_data.sh                 # all four
+#   ./fetch_data.sh molecule        # just one (molecule | birdclef | lanl | monet)
 set -euo pipefail
 cd "$(dirname "$0")"
 
-creds=$(python3 -c "import json;d=json.load(open('$HOME/.kaggle/kaggle.json'));print(d['username']+':'+d['key'])")
+# Legacy ~/.kaggle/kaggle.json (username + key, basic auth), else the newer
+# ~/.kaggle/access_token (bearer). curl drops either on the redirect to storage.
+if [ -f "$HOME/.kaggle/kaggle.json" ]; then
+  auth=(-u "$(python3 -c "import json;d=json.load(open('$HOME/.kaggle/kaggle.json'));print(d['username']+':'+d['key'])")")
+else
+  auth=(-H "Authorization: Bearer $(cat "$HOME/.kaggle/access_token")")
+fi
 API=https://www.kaggle.com/api/v1/competitions/data
 
 want() {   # want <name> -- true if no filter was given, or this name was asked for
@@ -26,7 +33,7 @@ want() {   # want <name> -- true if no filter was given, or this name was asked 
 fetch() {  # fetch <url> <out>
   mkdir -p "$(dirname "$2")"
   echo ">> $2"
-  curl -fL -C - --retry 5 --retry-delay 5 --progress-bar -u "$creds" -o "$2" "$1"
+  curl -fL -C - --retry 5 --retry-delay 5 --progress-bar "${auth[@]}" -o "$2" "$1"
 }
 
 expand() {  # expand <path> -- unzip in place if the file is actually a zip
@@ -66,6 +73,13 @@ if want molecule; then
     fetch "$API/download/$M/$f" "MoleculeID-from-Mass-Spectra/data/$f"
     expand "MoleculeID-from-Mass-Spectra/data/$f"
   done
+fi
+
+if want monet; then
+  # Only the JPEGs: the TFRecords hold the same images again.
+  fetch "$API/download-all/gan-getting-started" MonetGAN/data/gan-getting-started.zip
+  unzip -oq MonetGAN/data/gan-getting-started.zip 'monet_jpg/*' 'photo_jpg/*' -d MonetGAN/data
+  rm -f MonetGAN/data/gan-getting-started.zip
 fi
 
 echo "done"
