@@ -561,6 +561,109 @@ FFT (`fft_check.py base:28 pool:27 kpool:53`, sabse achha epoch e053):
 - kpool ab tak ka sabse achha run hai. Upar wali saavdhaani ki wajah se, isse yeh nahi
   kaha ja sakta ki saara 7.64 ka sudhar sirf epochs se aaya.
 
+**kpool ke beech ke epochs ka FFT** (2026-12-06, `runs/kpool/fft_epochs.txt`). lr har
+epoch ke aakhir ka hai:
+
+| (ky, kx) | pool e027 | kpool e009 | e018 | e027 | e036 | e045 | e053 |
+|---|---|---|---|---|---|---|---|
+| (0, 64) | 7.8 | 36.9 | 27.5 | 8.9 | 7.6 | 7.7 | 5.0 |
+| (64, 0) | 10.2 | 28.9 | 6.4 | 8.9 | 3.3 | 3.6 | 2.9 |
+| (64, 64) | 25.5 | 68.9 | 42.5 | 34.0 | 18.3 | 12.7 | 9.3 |
+| (0, 128) | 60.0 | 278.3 | 135.8 | 181.9 | 12.1 | 94.9 | 9.3 |
+| (128, 0) | 33.2 | 126.2 | 132.0 | 66.0 | 493.6 | 29.9 | 28.5 |
+| (128, 128) | 426.3 | 25.5 | 101.3 | 19.1 | 55.3 | 124.5 | 37.9 |
+| geometric mean | 34.6 | 63.5 | 48.8 | 29.2 | 23.1 | 22.3 | 10.5 |
+| lr | 4.0e-5 | 2.0e-4 | 2.0e-4 | 2.0e-4 | 1.3e-4 | 6.7e-5 | 7.4e-6 |
+
+k = 32/96 har epoch par 1.1-2.1 hain, yaani wahan koi peak nahi.
+
+- 6 values ka geometric mean har baar gira: 63.5, 48.8, 29.2, 23.1, 22.3, 10.5. Sabse
+  bada akela girav aakhri 8 epochs mein hai (22.3 se 10.5), jab lr 6.7e-5 se 7.4e-6 par
+  aaya.
+- Akeli positions bahut uchhalti hain. (128, 0) e036 par 493.6 hai aur e045 par 29.9;
+  (0, 128) e036 par 12.1 hai aur e045 par 94.9. Pool e027 ka (128, 128) = 426.3 isi
+  tarah ka ek position ka uchhaal lagta hai. Isliye ek position ke bajaay geometric mean
+  dekhna behtar hai.
+- Pool e027 ka geometric mean (34.6) kpool e018 aur e027 ke beech hai. Toh pool ka grid
+  "ajeeb tez" nahi tha: 30 epochs par pool jahan tha, kpool bhi ~e027 par wahin tha.
+- Saavdhaani: girav zyada steps se aaya ya lr ghatne se, yeh is ek run se alag nahi hota.
+  `kpool30` madad karega: uska e027 kpool e027 jitne steps par hai, lekin lr 4.0e-5 hai,
+  2.0e-4 nahi.
+- Prediction pehle likhi gayi thi (2026-12-06, numbers padhne se pehle): "haan, pehle
+  tez the" (e009-e045 mein se kisi par geometric mean >= 21.0). Paanchon epochs 21.0 se
+  upar hain. **Sahi.**
+
+**`kpool30`** (2026-12-07): machine ka control. Pool ki 30-epoch recipe (`--pool 50
+--epochs 30 --decay-from 15`) bina kisi badlaav ke, bas Kaggle T4 par (git 70162c3, 5.60 h,
+kernel v4). Har epoch ka lr pool ke log.csv se mel khaata hai.
+
+| epoch | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 |
+|---|---|---|---|---|---|---|---|---|
+| pool (Mac) | 104.01 | 107.41 | 104.44 | 99.44 | 102.27 | **96.83** | 102.32 | 97.23 |
+| kpool30 (T4) | 105.64 | 105.66 | 111.69 | 111.32 | **103.36** | 105.57 | 106.48 | 108.17 |
+
+| aakhri 8 epochs | pool (Mac, 30) | kpool30 (T4, 30) | kpool (T4, 54) |
+|---|---|---|---|
+| sabse achha | 96.83 | 103.36 | **89.83** |
+| average | 101.74 | 107.24 | **94.10** |
+| sabse bura | 107.41 | 111.69 | 101.01 |
+| sd | 3.68 | 2.95 | 3.97 |
+| har epoch ka slope | -1.11 | -0.05 | -1.22 |
+| D | 0.322 | 0.281 | 0.306 |
+| adv | 0.938 | 1.051 | 0.974 |
+| `cyc` | 0.226 | 0.240 | 0.184 |
+| `id` | 0.229 | 0.243 | 0.184 |
+
+- Wahi recipe T4 par 5.50 points kharab nikli (107.24 bana 101.74). T4 ne, uske seed
+  samet, madad nahi ki. Ulta, nateeja kharab hua.
+- Ek hi machine (T4) par 30 se 54 epochs karne par mean 107.24 se 94.10 hua, yaani 13.14
+  points behtar. **Toh kpool ka sudhar epochs se aaya, machine se nahi.**
+- Shor ka andaaza: ek hi recipe ke do runs (pool aur kpool30) ke mean 5.50 alag hain. Yeh
+  "barabar" ki ±4 wali band se bada hai, yaani woh band run-to-run shor se patli thi. Ek
+  seed par ~5 points ka farak sirf shor ho sakta hai. Aage band ~±6 rakho, ya 2 seeds
+  chalao. Epochs wala 13.14 is 5.50 ka ~2.4 guna hai, isliye woh nateeja shor se upar hai.
+  Phir bhi har run ka ek hi seed hai.
+- Machine aur seed alag nahi kiye ja sakte, kyunki T4 (CUDA) par random numbers Mac (MPS)
+  se alag bante hain. Isliye "T4 kharab hai" nahi keh sakte. Bas itna pata hai ki machine
+  aur seed milkar ~5 points ka farak, kisi bhi taraf, de sakte hain.
+- Losses mein kpool30 ka D kam (0.281) aur adv zyada (1.051) hai, yaani D thoda zyada jeet
+  raha hai. `cyc` aur `id` bhi thode zyada hain. Slope -0.05 hai, matlab aakhri 8 epochs
+  mein sudhar ruk gaya tha.
+
+FFT (`fft_check.py pool:27 kpool:27 kpool30:26 kpool30:27`, output
+`runs/kpool30/fft_e027.txt`; best epoch e026 ka png `fft_spectra_e026.png` mein hai):
+
+| (ky, kx) | pool e027 | kpool e027 | kpool30 e026 | kpool30 e027 | kpool30 e026 / pool |
+|---|---|---|---|---|---|
+| (0, 64) | 7.8 | 8.9 | 2.4 | 2.7 | 0.31 |
+| (64, 0) | 10.2 | 8.9 | 2.0 | 4.3 | 0.20 |
+| (64, 64) | 25.5 | 34.0 | 18.6 | 17.5 | 0.73 |
+| (0, 128) | 60.0 | 181.9 | 20.3 | 112.0 | 0.34 |
+| (128, 0) | 33.2 | 66.0 | 40.4 | 35.0 | 1.22 |
+| (128, 128) | 426.3 | 19.1 | 487.8 | 41.8 | 1.14 |
+| geometric mean | 34.6 | 29.2 | 18.1 | 17.9 | |
+| lr | 4.0e-5 | 2.0e-4 | 5.3e-5 | 4.0e-5 | |
+
+k = 32/96 par values 0.9-1.9 hain, yaani wahan koi peak nahi.
+
+- 3 ratios pool ke aadhe se neeche hain (0.31, 0.20, 0.34), aur koi dugne se upar nahi.
+  "Kam" ke liye 4 chahiye the, isliye faisla "barabar" hai. Yeh kinaare par hai: chautha
+  sabse chhota ratio 0.73 hai.
+- kpool30 ka geometric mean (18.1) pool ke (34.6) ka lagbhag aadha hai, phir bhi uska
+  MiFID kharab hai. Phir wahi baat dikhi: k = 64/128 ka grid MiFID ke saath nahi chalta.
+- Steps vs lr: kpool30 e027 (lr 4.0e-5) ka mean 17.9 hai, aur kpool e027 (utne hi steps,
+  lr 2.0e-4) ka 29.2. Lekin pool e027, jiski recipe kpool30 jaisi hi hai, 34.6 par hai.
+  Ek hi recipe ke do runs ka farak (17.9 bana 34.6) lr wale farak (17.9 bana 29.2) se
+  bada hai. Isliye kpool mein dots steps ki wajah se ghate ya lr ki wajah se, yeh is data
+  se nahi kaha ja sakta. Run-to-run shor zyada hai.
+- (128, 128) yahan bhi uchhla: e026 par 487.8 aur e027 par 41.8, ek epoch mein 12 guna.
+- Predictions pehle likhi gayi thin (2026-12-06, run se pehle):
+  1. MiFID "behtar" (mean < 97.74): mean 107.24 hai, jo 105.74 se upar hone ki wajah se
+     "kharab" hai. **Galat.**
+  2. Dots "kam": sirf 3 ratios aadhe se neeche hain, isliye "barabar". **Galat.**
+- Baseline: 30 epochs wale comparisons ke liye `pool` hi baseline hai, kyunki recipe wahi
+  hai. Sabse achha run `kpool` hai.
+
 ## Aage ke experiments (ek baar mein ek, har baar MiFID ke saath)
 
 - **Image pool** (`pool.py`, ho gaya): D ko 50 purani fake images ke buffer se train
@@ -724,3 +827,35 @@ FFT (`fft_check.py base:28 pool:27 kpool:53`, sabse achha epoch e053):
     2. Dots: MiFID ke sabse achhe epoch ke 6 k = 64/128 ratios, pool e027 (7.8, 10.2,
        25.5, 60.0, 33.2, 426.3) se. Kam se kam 4 ratios pool ke aadhe se neeche ho toh
        "kam", dugne se upar ho toh "zyada", baaki sab "barabar". **Prediction: barabar.**
+- **kpool ke beech ke epochs ka FFT** (ho gaya, nateeja upar Results mein): dots ka
+  geometric mean har epoch gira, 63.5 se 10.5. (2026-12-06) Sawaal: pool e027 ki tez dots ek run
+  ki baat thi, ya lambi training mein G unhe dheere dheere hata deta hai?
+  - Run: `python3 fft_check.py base:28 pool:27 kpool:9 kpool:18 kpool:27 kpool:36
+    kpool:45 kpool:53` (output `runs/kpool/fft_epochs.txt`; e053 wali purani png
+    `runs/kpool/fft_spectra_e053.png` mein).
+  - Prediction (2026-12-06, numbers padhne se pehle): har epoch ke 6 k = 64/128 values ka
+    geometric mean lo (pool e027 = 34.6, base e028 = 14.5, kpool e053 = 10.5). e009, e018,
+    e027, e036 ya e045 mein se kisi ek par bhi yeh >= 21.0 (e053 ka dugna) ho toh "haan,
+    pehle tez the aur hate"; sab < 21.0 ho toh "nahi, kabhi tez nahi the".
+    **Prediction: haan, pehle tez the.**
+- **Machine ka control, `kpool30`** (2026-12-06; ho gaya, nateeja upar Results mein: mean
+  MiFID 107.24, pool se 5.50 kharab, toh kpool ka sudhar epochs se aaya). Sawaal: kpool ka 7.64 ka sudhar epochs
+  se aaya ya machine (Mac ka GPU se T4) aur seed se? Pool ki recipe bilkul wahi (30
+  epochs, `--decay-from 15`, `--pool 50`), bas Kaggle T4 par.
+  - Run: `kaggle_train/kernel.py` mein `ARGS = ["--name", "kpool30", "--pool", "50",
+    "--epochs", "30", "--decay-from", "15"]`, phir `kaggle kernels push -p kaggle_train`
+    (~6.2 h). Code dataset wahi (modules ka sha256 `runs/kspeed/CODE_VERSION` jaisa).
+    Score: `caffeinate -ims sh score_epochs.sh kpool30 22 23 24 25 26 27 28 29`.
+  - Chala: v3 (07:25Z par push) 8.7 h tak QUEUED raha, bina kisi error ke. Quota ghata nahi
+    aur koi doosra GPU session nahi chal raha tha, toh queue mein woh entry hi atak gaya
+    tha. Web UI se use cancel karke v4 push kiya (16:07Z), jo 20 s mein RUNNING ho gaya.
+    Live log ki jaanch: Tesla T4, torch 2.11.0+cu130 (kpool jaisa), CODE_VERSION kspeed aur
+    kpool se byte-identical, ARGS sahi. Speed 1.50 it/s hai, kpool ki 1.36 nahi. Code aur
+    torch wahi hain, toh yeh farak host ka hai, steps ka hisaab nahi badalta.
+  - Prediction (2026-12-06, run se pehle), criteria pehle jaise:
+    1. MiFID, e22-29 ka mean, pool ke 101.74 se: behtar < 97.74, barabar 97.74-105.74,
+       kharab > 105.74. Barabar ho toh kpool ka sudhar epochs se aaya; behtar ho toh T4
+       ya seed khud kuch deta hai. **Prediction: behtar.**
+    2. Dots: MiFID ke sabse achhe epoch ke 6 k = 64/128 ratios, pool e027 (7.8, 10.2,
+       25.5, 60.0, 33.2, 426.3) se. Kam se kam 4 ratios pool ke aadhe se neeche ho toh
+       "kam", dugne se upar ho toh "zyada", baaki sab "barabar". **Prediction: kam.**
