@@ -195,16 +195,22 @@ def log_run(client, eid: str, run_dir: Path, force: bool) -> str:
     metrics += [Metric(k, float(v), now, 0) for k, v in summ.items()]
     params = [Param(k, str(v)) for k, v in p.items()]
     tags = tags_of(run_dir, name)
+    key = tags.pop("key")  # set last: find_run must never see a half-logged run
 
     rid = client.create_run(eid, run_name=name, tags=tags).info.run_id
-    for i in range(0, len(params), MAX_PARAMS):
-        client.log_batch(rid, params=params[i:i + MAX_PARAMS])
-    for i in range(0, len(metrics), MAX_BATCH):
-        client.log_batch(rid, metrics=metrics[i:i + MAX_BATCH])
-    for f in artifacts(run_dir, int(summ["mifid_best_epoch"])):
-        rel = f.relative_to(run_dir)
-        client.log_artifact(rid, str(f), artifact_path=str(rel.parent) if rel.parent != Path(".") else None)
-    client.set_terminated(rid)
+    try:
+        for i in range(0, len(params), MAX_PARAMS):
+            client.log_batch(rid, params=params[i:i + MAX_PARAMS])
+        for i in range(0, len(metrics), MAX_BATCH):
+            client.log_batch(rid, metrics=metrics[i:i + MAX_BATCH])
+        for f in artifacts(run_dir, int(summ["mifid_best_epoch"])):
+            rel = f.relative_to(run_dir)
+            client.log_artifact(rid, str(f), artifact_path=str(rel.parent) if rel.parent != Path(".") else None)
+        client.set_tag(rid, "key", key)
+        client.set_terminated(rid)
+    except BaseException:
+        client.delete_run(rid)  # the old run, if any, stays
+        raise
     if old:  # delete only after the new run is complete, so a failure keeps the old one
         client.delete_run(old.info.run_id)
         return "replaced"
@@ -259,6 +265,64 @@ def selftest() -> None:
         assert ("images_per_sec", 12.0, 800) in series(rows, {0: 120.0}, 125, 8)
         assert sorted(str(p.relative_to(pool)) for p in artifacts(pool, 27)) == \
             ["fft_spectra.png", "log.csv", "mifid_epochs.txt", "samples/e027.png"]
+
+        # log_run: a failure partway never leaves a run that find_run reports
+        class Fake:
+            def __init__(self):
+                self.runs, self.n, self.fail = {}, 0, False
+
+            def create_run(self, eid, run_name=None, tags=None):
+                from types import SimpleNamespace as NS
+                self.n += 1
+                rid = f"r{self.n}"
+                self.runs[rid] = {"tags": dict(tags or {}), "status": "RUNNING", "deleted": False}
+                return NS(info=NS(run_id=rid))
+
+            def log_batch(self, rid, **kw):
+                pass
+
+            def log_artifact(self, rid, path, artifact_path=None):
+                if self.fail:
+                    raise RuntimeError("server went away")
+
+            def set_tag(self, rid, k, v):
+                self.runs[rid]["tags"][k] = v
+
+            def set_terminated(self, rid, status="FINISHED"):
+                self.runs[rid]["status"] = status
+
+            def delete_run(self, rid):
+                self.runs[rid]["deleted"] = True
+
+            def search_runs(self, eids, filter_string=""):
+                from types import SimpleNamespace as NS
+                key = filter_string.split("'")[1]
+                return [NS(info=NS(run_id=r)) for r, v in self.runs.items()
+                        if not v["deleted"] and v["tags"].get("key") == key]
+
+        fake = Fake()
+        fake.fail = True
+        try:
+            log_run(fake, "e", pool, False)
+            raise AssertionError("log_run should have raised")
+        except RuntimeError:
+            pass
+        assert find_run(fake, "e", "pool") is None, "half-logged run must not be findable"
+        fake.fail = False
+        assert log_run(fake, "e", pool, False) == "logged"
+        assert log_run(fake, "e", pool, False) == "exists"
+        old = find_run(fake, "e", "pool").info.run_id
+        fake.fail = True
+        try:
+            log_run(fake, "e", pool, True)
+            raise AssertionError("forced log_run should have raised")
+        except RuntimeError:
+            pass
+        assert find_run(fake, "e", "pool").info.run_id == old, "failed --force must keep the old run"
+        assert len(fake.search_runs(["e"], "tags.key = 'pool'")) == 1
+        fake.fail = False
+        assert log_run(fake, "e", pool, True) == "replaced"
+        assert find_run(fake, "e", "pool").info.run_id != old
     print("track selftest OK")
 
 
