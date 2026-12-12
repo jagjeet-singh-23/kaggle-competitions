@@ -254,6 +254,17 @@ def samples(path, G_pm, fixed):
     save_image(torch.cat([fixed, G_pm(fixed)]).add(1).div(2), path, nrow=len(fixed))
 
 
+def make_loader(size, batch):
+    return DataLoader(
+        Unpaired(size),
+        batch_size=batch,
+        shuffle=True,
+        num_workers=2,
+        persistent_workers=True,
+        drop_last=True,
+    )
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--name", default="base")
@@ -279,6 +290,7 @@ def main():
         help="DiffAugment on every image D sees, e.g. color,translation,cutout "
         "(diffaug.py); empty = off",
     )
+    ap.add_argument("--batch", type=int, default=1)
     ap.add_argument("--smoke", action="store_true")
     args = ap.parse_args()
     if args.smoke:
@@ -317,6 +329,13 @@ def main():
                 f"runs/{args.name} was trained with --diffaug {policy!r}; resume with "
                 "the same, or pick a new --name"
             )
+        # Same as --diffaug: a different batch would quietly mix two experiments.
+        trained_batch = cfg.get("batch", 1)
+        if trained_batch != args.batch:
+            sys.exit(
+                f"runs/{args.name} was trained with --batch {trained_batch}; resume with "
+                "the same, or pick a new --name"
+            )
     (out / "config.json").write_text(json.dumps(vars(args), indent=2) + "\n")
     nets = build(upsample=args.upsample)
     for net in nets.values():
@@ -339,14 +358,7 @@ def main():
         epoch, step = state["epoch"], state["step"]
         print(f"resume: epoch {epoch}, step {step}")
 
-    loader = DataLoader(
-        Unpaired(args.size),
-        batch_size=1,
-        shuffle=True,
-        num_workers=2,
-        persistent_workers=True,
-        drop_last=True,
-    )
+    loader = make_loader(args.size, args.batch)
     batches = forever(loader)
     fixed = torch.stack([resize(load(p), args.size) for p in images("photo")[:4]]).to(
         device
@@ -397,6 +409,9 @@ def main():
                     save(ckpt, nets, opts, epoch, step)
                     t_ckpt = time.time()
             samples(out / "samples" / f"e{epoch:03d}.png", nets["G_pm"], fixed)
+            if device == "cuda":
+                peak = torch.cuda.max_memory_allocated() / 2**30
+                print(f"e{epoch} peak CUDA memory {peak:.2f} GiB")
             # ckpt.pt is written after this, so if the power goes out here, the resume
             # reruns this epoch and overwrites the partial file.
             torch.save(nets["G_pm"].state_dict(), out / "G_pm" / f"e{epoch:03d}.pt")
@@ -577,6 +592,20 @@ def selftest():
         assert (
             spy.grads == 2
         ), f"in G's step the gradient should flow back through aug into both fakes; it reached {spy.grads} of 2. Don't .detach() before aug in G's step"
+    # Batch 2: train_step must have no hidden batch-1 assumption.
+    torch.manual_seed(0)
+    photo2, monet2 = (torch.rand(2, 3, 64, 64) * 2 - 1 for _ in range(2))
+    out2 = train_step(photo2, monet2, nets, opts, {"monet": ImagePool(50), "photo": ImagePool(50)})
+    assert all(math.isfinite(out2[k]) for k in LOSSES), f"batch 2: losses {out2}"
+    print("batch 2 train_step OK")
+
+    try:
+        p, m = next(iter(make_loader(64, 2)))
+    except FileNotFoundError:
+        print("no photos: make_loader check skipped")
+    else:
+        assert p.shape == m.shape == (2, 3, 64, 64), f"make_loader: {p.shape}, {m.shape}"
+        print("make_loader OK")
     print("diffaug wiring OK\ntrain selftest OK")
 
 
