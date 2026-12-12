@@ -14,8 +14,10 @@ number of images seen, so runs with different batch sizes line up.
 """
 import argparse
 import csv
+import os
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 import train
@@ -23,6 +25,15 @@ from train import BETAS, DECAY_FROM, EPOCHS, LAMBDA_CYC, LAMBDA_ID, LR, STEPS
 
 LAST_N = 8  # the summary looks at the last 8 scored epochs
 ARTIFACT_SUFFIXES = {".png", ".txt", ".json", ".csv", ".log"}
+EXPERIMENT = "monetgan"
+EXPERIMENT_NOTE = (
+    "MonetGAN (CycleGAN, photo -> Monet), one run per scored runs/<name> folder. Metric is "
+    "local MiFID, lower is better; unchanged photos score 117.47. Noise: the same recipe run "
+    "twice differs by 5.5, so read differences inside +-6 as noise. The step axis is images seen, "
+    "so runs with different batch sizes line up."
+)
+MAX_BATCH = 1000  # MLflow log_batch: at most 1000 params + metrics + tags per call, 100 params
+MAX_PARAMS = 100
 
 
 DEFAULTS = {"epochs": EPOCHS, "decay_from": DECAY_FROM, "steps": STEPS, "size": 256,
@@ -141,7 +152,9 @@ def artifacts(run_dir: Path, best_epoch: int) -> list[Path]:
 
 
 def tags_of(run_dir: Path, name: str) -> dict[str, str]:
-    tags = {"key": name, "machine": "Mac mini (MPS)", "mlflow.note.content": NOTES.get(name, "")}
+    tags = {"key": name, "machine": "Mac mini (MPS)"}
+    if name in NOTES:
+        tags["mlflow.note.content"] = NOTES[name]
     cv = run_dir / "CODE_VERSION"
     if cv.exists():
         tags["machine"] = "Kaggle T4"
@@ -150,6 +163,52 @@ def tags_of(run_dir: Path, name: str) -> dict[str, str]:
                 tags["git"] = line.split(":", 1)[1].strip()
                 break
     return tags
+
+
+def experiment(client, name: str, note: str) -> str:
+    exp = client.get_experiment_by_name(name)
+    eid = exp.experiment_id if exp else client.create_experiment(name)
+    client.set_experiment_tag(eid, "mlflow.note.content", note)
+    return eid
+
+
+def find_run(client, eid: str, key: str):
+    runs = client.search_runs([eid], filter_string=f"tags.key = '{key}'")
+    return runs[0] if runs else None
+
+
+def log_run(client, eid: str, run_dir: Path, force: bool) -> str:
+    """One MLflow run for runs/<name>: "logged", "exists" (left alone) or "replaced" (force
+    deletes this experiment's run with the same key and logs it again)."""
+    from mlflow.entities import Metric, Param
+
+    name = run_dir.name
+    old = find_run(client, eid, name)
+    if old and not force:
+        return "exists"
+    p = params_of(name)
+    scores = read_scores(run_dir)
+    summ = run_summary(run_dir)
+    points = series(read_log(run_dir), scores, p["steps"], p["batch"])
+    now = round(time.time() * 1000)
+    metrics = [Metric(k, v, now, x) for k, v, x in points]
+    metrics += [Metric(k, float(v), now, 0) for k, v in summ.items()]
+    params = [Param(k, str(v)) for k, v in p.items()]
+    tags = tags_of(run_dir, name)
+
+    rid = client.create_run(eid, run_name=name, tags=tags).info.run_id
+    for i in range(0, len(params), MAX_PARAMS):
+        client.log_batch(rid, params=params[i:i + MAX_PARAMS])
+    for i in range(0, len(metrics), MAX_BATCH):
+        client.log_batch(rid, metrics=metrics[i:i + MAX_BATCH])
+    for f in artifacts(run_dir, int(summ["mifid_best_epoch"])):
+        rel = f.relative_to(run_dir)
+        client.log_artifact(rid, str(f), artifact_path=str(rel.parent) if rel.parent != Path(".") else None)
+    client.set_terminated(rid)
+    if old:  # delete only after the new run is complete, so a failure keeps the old one
+        client.delete_run(old.info.run_id)
+        return "replaced"
+    return "logged"
 
 
 def dry_run() -> None:
@@ -207,13 +266,26 @@ def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--selftest", action="store_true")
     ap.add_argument("--dry-run", action="store_true", help="print each run's summary, no server")
+    ap.add_argument("--force", nargs="+", metavar="NAME", default=[],
+                    help="delete and log again the monetgan run with this key")
     args = ap.parse_args(argv)
     if args.selftest:
         selftest()
     elif args.dry_run:
         dry_run()
     else:
-        sys.exit("logging to MLflow is not implemented yet; use --dry-run or --selftest")
+        if not os.environ.get("MLFLOW_TRACKING_URI"):
+            sys.exit("set MLFLOW_TRACKING_URI (the local server is http://127.0.0.1:5050)")
+        os.environ.setdefault("MLFLOW_DISABLE_AGENT_HINT", "1")
+        from mlflow.tracking import MlflowClient
+
+        client = MlflowClient()
+        eid = experiment(client, EXPERIMENT, EXPERIMENT_NOTE)
+        for d in sorted(p for p in train.RUNS.iterdir() if p.is_dir() and not p.name.startswith(".")):
+            if not (d / "mifid_epochs.txt").exists():
+                print(f"{d.name}: unscored, skipped")
+            else:
+                print(f"{d.name}: {log_run(client, eid, d, d.name in args.force)}")
 
 
 if __name__ == "__main__":
