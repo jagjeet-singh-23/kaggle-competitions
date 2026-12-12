@@ -39,7 +39,7 @@ import time
 from collections.abc import Mapping
 from pathlib import Path
 
-ARGS = ["--name", "kpool", "--pool", "50", "--epochs", "54", "--decay-from", "27"]
+ARGS = ["--name", "kpool30", "--pool", "50", "--epochs", "30", "--decay-from", "15"]
 TIMEOUT_H = 11.5
 INPUT = Path(os.environ.get("KAGGLE_INPUT", "/kaggle/input"))
 WORKING = Path(os.environ.get("KAGGLE_WORKING", "/kaggle/working"))
