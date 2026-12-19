@@ -694,16 +694,22 @@ k = 32/96 par values 0.9-1.9 hain, yaani wahan koi peak nahi.
   ke shor (5.50) ka ~1.7 guna hai, phir bhi har run ka ek hi seed hai.
 - kpool30 (30k updates) se 3.66 behtar hai, jabki iske updates (13.5k) us se bhi kam hain.
   Lekin 3.66 shor (5.50) se chhota hai, toh ise "kpool30 ke barabar" hi padho.
-- Kyun: lr 2e-4 per update wahi raha, aur har update 4 images ka average gradient leta
-  hai. Har image ke hisaab se weights 4 guna kam chalte hain, jaise lr/4 par training. Lr ko
-  batch ke saath badhaana (linear scaling) is design ka non-goal tha.
+- Kyun (andaaza, test nahi kiya): lr 2e-4 per update wahi raha, aur har update 4 images ka
+  average gradient leta hai, toh har image ke hisaab se updates 4 guna kam hain. SGD mein
+  yeh lr/4 jaisa hota. Lekin Adam gradient ko √v se baant deta hai, aur batch 4 ka gradient
+  kam shor wala hai, isliye har step thoda bada padta hai: asar shayad lr/2 aur lr/4 ke
+  beech hai. Adam ke liye aam rule lr × √B hai. Lr ko batch ke saath badhaana is design ka
+  non-goal tha.
 - Losses kpool30 jaise hain: D kam (0.270) aur adv zyada (1.029), yaani D zyada jeet raha
   hai. `cyc` aur `id` kpool se thode hi zyada hain.
-- sd sirf 1.18 hai (kpool 3.97) aur slope 0.04: aakhri 8 epochs mein MiFID sapaat raha.
-  Badi batch ka gradient kam shor wala hai, isliye epoch-to-epoch uchhaal kam hai, lekin
-  sudhar bhi ruk gaya.
-- Speed: batch 4 par 1.56 images/s (0.39 it/s × 4), kpool par 1.36. Probe mein 1.48 tha.
-  9.52 h vs 11.07 h ka farak zyadatar Kaggle host ka hai, batch ka nahi.
+- sd sirf 1.18 hai (kpool 3.97) aur slope 0.04: aakhri 8 epochs mein MiFID sapaat raha,
+  sudhar ruk gaya. Kam uchhaal ki do wajah ho sakti hain, aur yeh data unhe alag nahi
+  karta: badi batch ka kam shor wala gradient, ya yeh ki do epochs ke beech sirf 250
+  updates hain (kpool mein 1000), toh lagatar snapshots ek doosre ke zyada paas hain.
+- Speed: batch 4 par 1.56 images/s (0.39 it/s × 4), kpool par 1.36. Probe mein 1.48 tha,
+  aur batch 1 par kspeed 1.43, kpool30 1.50. 9.52 h vs 11.07 h ka farak zyadatar Kaggle
+  host ka lagta hai: kpool30 ki speed (1.50) par 54k images ~10.0 h leti, toh ~1.1 h host
+  ka farak hai, aur baaki ~0.4 h ka pata nahi.
 - Pehli scoring guard ne e046 par rok di (available memory < 2000 MB). Spotify aur hermes
   ka WhatsApp bridge band karke dobara chalayi; e046 ka zip dobara istemaal hua.
 
@@ -729,7 +735,8 @@ k = 32/96 par values 1.0-1.8 hain, yaani wahan koi peak nahi.
   nahi chalta.
 - Prediction pehle likhi gayi thi (2026-12-19, run se pehle): MiFID "behtar" (mean <
   88.10). Mean 103.58 hai, jo 100.10 se upar hone ki wajah se "kharab" hai. **Galat.**
-- Sabse achha run ab bhi `kpool` hai. Is T4 par fp32 mein batch na tez hai, na behtar.
+- Sabse achha run ab bhi `kpool` hai. Is T4 par fp32 mein batch 4 behtar nahi hai, aur tez
+  bhi bas thoda sa (1.48-1.56 vs batch 1 ke 1.36-1.50, host ke farak ke andar).
 
 ## Aage ke experiments (ek baar mein ek, har baar MiFID ke saath)
 

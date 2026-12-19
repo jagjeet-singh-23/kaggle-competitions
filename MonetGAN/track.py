@@ -8,12 +8,24 @@ Experiment layout (set up by the logging mode):
 This file only reads runs/ and never writes there. The x axis of every series is the
 number of images seen, so runs with different batch sizes line up.
 
-    mlflow server --port 5050            # the server, in its own terminal
-    python track.py --dry-run            # print each run's summary, no server needed
+Start the shared server first, in the background, from MonetGAN/ (it serves
+http://127.0.0.1:5050 on the store BirdCLEF's history uses):
+
+    CASMI_DATA=<main checkout>/MoleculeID-from-Mass-Spectra/data zsh ../MoleculeID-from-Mass-Spectra/mlflow_server.sh
+
+Log (a folder with fewer than LAST_N scored epochs is skipped until it is complete):
+
+    MLFLOW_TRACKING_URI=http://127.0.0.1:5050 python track.py [--force NAME ...]
+
+Check without a server:
+
+    python track.py --dry-run
     python track.py --selftest
 """
 import argparse
+import contextlib
 import csv
+import io
 import os
 import sys
 import tempfile
@@ -217,14 +229,35 @@ def log_run(client, eid: str, run_dir: Path, force: bool) -> str:
     return "logged"
 
 
+def skip_line(run_dir: Path) -> str | None:
+    """The message for a folder whose scoring is not finished (score_epochs.sh appends one
+    line per epoch, so the file exists after the first epoch), else None."""
+    n = len(read_scores(run_dir))
+    return f"{run_dir.name}: {n} of {LAST_N} epochs scored, skipped" if n < LAST_N else None
+
+
 def dry_run() -> None:
     for run_dir in scored_runs(train.RUNS):
+        if (msg := skip_line(run_dir)):
+            print(msg)
+            continue
         p = params_of(run_dir.name)
         s = run_summary(run_dir)
         n = len(series(read_log(run_dir), read_scores(run_dir), p["steps"], p["batch"]))
         print(f"{run_dir.name:10s} mean8 {s['mifid_mean8']:.2f}  best {s['mifid_best']:.2f} "
               f"(e{s['mifid_best_epoch']})  sd8 {s['mifid_sd8']:.2f}  slope8 {s['mifid_slope8']:.2f}  "
               f"images_total {s['images_total']}  train_hours {s['train_hours']:.2f}  points {n}")
+
+
+def log_all(client, eid: str, runs: Path, force: list[str]) -> None:
+    """Log every folder of runs/ that is fully scored; print one line per folder."""
+    for d in sorted(p for p in runs.iterdir() if p.is_dir() and not p.name.startswith(".")):
+        if not (d / "mifid_epochs.txt").exists():
+            print(f"{d.name}: unscored, skipped")
+        elif (msg := skip_line(d)):
+            print(msg)
+        else:
+            print(f"{d.name}: {log_run(client, eid, d, d.name in force)}")
 
 
 def selftest() -> None:
@@ -323,6 +356,21 @@ def selftest() -> None:
         fake.fail = False
         assert log_run(fake, "e", pool, True) == "replaced"
         assert find_run(fake, "e", "pool").info.run_id != old
+
+        # half-scored folders (scoring still running, or killed by the guard) are skipped
+        for name, text in (("half", "".join(f"e{i:03d} MiFID 100.00\n" for i in range(3))), ("empty", "")):
+            (root / name).mkdir()
+            (root / name / "mifid_epochs.txt").write_text(text)
+        fake2 = Fake()
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            log_all(fake2, "e", root, [])
+            dry_run()
+        out = buf.getvalue()
+        assert "half: 3 of 8 epochs scored, skipped" in out, out
+        assert "empty: 0 of 8 epochs scored, skipped" in out, out
+        assert out.count("half: 3 of 8") == 2 and out.count("empty: 0 of 8") == 2, "main loop and dry_run both skip"
+        assert find_run(fake2, "e", "half") is None and find_run(fake2, "e", "empty") is None
     print("track selftest OK")
 
 
@@ -345,11 +393,7 @@ def main(argv: list[str] | None = None) -> None:
 
         client = MlflowClient()
         eid = experiment(client, EXPERIMENT, EXPERIMENT_NOTE)
-        for d in sorted(p for p in train.RUNS.iterdir() if p.is_dir() and not p.name.startswith(".")):
-            if not (d / "mifid_epochs.txt").exists():
-                print(f"{d.name}: unscored, skipped")
-            else:
-                print(f"{d.name}: {log_run(client, eid, d, d.name in args.force)}")
+        log_all(client, eid, train.RUNS, args.force)
 
 
 if __name__ == "__main__":
