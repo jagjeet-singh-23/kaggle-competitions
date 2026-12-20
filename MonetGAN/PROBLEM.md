@@ -664,6 +664,80 @@ k = 32/96 par values 0.9-1.9 hain, yaani wahan koi peak nahi.
 - Baseline: 30 epochs wale comparisons ke liye `pool` hi baseline hai, kyunki recipe wahi
   hai. Sabse achha run `kpool` hai.
 
+**`kbatch54k`** (2026-12-19): batch 4 par kpool ki 54k images (`--pool 50 --batch 4
+--epochs 54 --decay-from 27 --steps 250`), lr 2e-4 wahi. Kaggle T4, git 85f3d66, kernel v7,
+9.52 h. Har epoch ka lr `2e-4 · min(1, (54 - e) / 27)` hai, kpool jaisa. MLflow: experiment
+`monetgan`, run `kbatch54k`.
+
+| epoch | 46 | 47 | 48 | 49 | 50 | 51 | 52 | 53 |
+|---|---|---|---|---|---|---|---|---|
+| kpool (batch 1) | 101.01 | 91.87 | 95.74 | 97.67 | 95.19 | 91.17 | 90.30 | **89.83** |
+| kbatch54k (batch 4) | 103.84 | 104.56 | **102.39** | 102.55 | 102.62 | 104.43 | 105.54 | 102.71 |
+
+| aakhri 8 epochs | kpool30 (T4, 30) | kpool (T4, 54) | kbatch54k (T4, 54, batch 4) |
+|---|---|---|---|
+| sabse achha | 103.36 | **89.83** | 102.39 |
+| average | 107.24 | **94.10** | 103.58 |
+| sabse bura | 111.69 | 101.01 | 105.54 |
+| sd | 2.95 | 3.97 | 1.18 |
+| har epoch ka slope | -0.05 | -1.22 | 0.04 |
+| images | 30,000 | 54,000 | 54,000 |
+| updates | 30,000 | 54,000 | 13,500 |
+| training ghante | 5.58 | 11.07 | 9.52 |
+| D | 0.281 | 0.306 | 0.270 |
+| adv | 1.051 | 0.974 | 1.029 |
+| `cyc` | 0.240 | 0.184 | 0.192 |
+| `id` | 0.243 | 0.184 | 0.194 |
+
+- Wahi 54k images, lekin 4 guna kam updates: mean 94.10 se 103.58 hua, yaani 9.48 points
+  kharab. Aathon epochs mein kbatch54k kpool se kharab hai (2.83 se 15.24 tak). 9.48 run
+  ke shor (5.50) ka ~1.7 guna hai, phir bhi har run ka ek hi seed hai.
+- kpool30 (30k updates) se 3.66 behtar hai, jabki iske updates (13.5k) us se bhi kam hain.
+  Lekin 3.66 shor (5.50) se chhota hai, toh ise "kpool30 ke barabar" hi padho.
+- Kyun (andaaza, test nahi kiya): lr 2e-4 per update wahi raha, aur har update 4 images ka
+  average gradient leta hai, toh har image ke hisaab se updates 4 guna kam hain. SGD mein
+  yeh lr/4 jaisa hota. Lekin Adam gradient ko √v se baant deta hai, aur batch 4 ka gradient
+  kam shor wala hai, isliye har step thoda bada padta hai: asar shayad lr/2 aur lr/4 ke
+  beech hai. Adam ke liye aam rule lr × √B hai. Lr ko batch ke saath badhaana is design ka
+  non-goal tha.
+- Losses kpool30 jaise hain: D kam (0.270) aur adv zyada (1.029), yaani D zyada jeet raha
+  hai. `cyc` aur `id` kpool se thode hi zyada hain.
+- sd sirf 1.18 hai (kpool 3.97) aur slope 0.04: aakhri 8 epochs mein MiFID sapaat raha,
+  sudhar ruk gaya. Kam uchhaal ki do wajah ho sakti hain, aur yeh data unhe alag nahi
+  karta: badi batch ka kam shor wala gradient, ya yeh ki do epochs ke beech sirf 250
+  updates hain (kpool mein 1000), toh lagatar snapshots ek doosre ke zyada paas hain.
+- Speed: batch 4 par 1.56 images/s (0.39 it/s × 4), kpool par 1.36. Probe mein 1.48 tha,
+  aur batch 1 par kspeed 1.43, kpool30 1.50. 9.52 h vs 11.07 h ka farak zyadatar Kaggle
+  host ka lagta hai: kpool30 ki speed (1.50) par 54k images ~10.0 h leti, toh ~1.1 h host
+  ka farak hai, aur baaki ~0.4 h ka pata nahi.
+- Pehli scoring guard ne e046 par rok di (available memory < 2000 MB). Spotify aur hermes
+  ka WhatsApp bridge band karke dobara chalayi; e046 ka zip dobara istemaal hua.
+
+FFT (`fft_check.py base:28 pool:27 kbatch54k:48`, output `runs/kbatch54k/score2.log`, png
+`runs/kbatch54k/fft_spectra.png`):
+
+| (ky, kx) | base e028 | pool e027 | kbatch54k e048 | kbatch54k / pool |
+|---|---|---|---|---|
+| (0, 64) | 3.3 | 7.8 | 3.2 | 0.41 |
+| (64, 0) | 4.2 | 10.2 | 4.7 | 0.46 |
+| (64, 64) | 11.0 | 25.5 | 10.9 | 0.43 |
+| (0, 128) | 39.8 | 60.0 | 30.2 | 0.50 |
+| (128, 0) | 45.4 | 33.2 | 15.8 | 0.48 |
+| (128, 128) | 33.4 | 426.3 | 79.3 | 0.19 |
+| geometric mean | 14.5 | 34.6 | 13.6 | |
+| lr | | 4.0e-5 | 4.4e-5 | |
+
+k = 32/96 par values 1.0-1.8 hain, yaani wahan koi peak nahi.
+
+- 5 ratios pool ke aadhe se neeche hain. Is baar dots ki prediction nahi thi, lekin purane
+  criterion se yeh "kam" hota. Geometric mean 13.6 hai, kpool e053 (10.5) ke paas.
+- Grid kam hai, phir bhi MiFID kharab: phir wahi baat, k = 64/128 ka grid MiFID ke saath
+  nahi chalta.
+- Prediction pehle likhi gayi thi (2026-12-19, run se pehle): MiFID "behtar" (mean <
+  88.10). Mean 103.58 hai, jo 100.10 se upar hone ki wajah se "kharab" hai. **Galat.**
+- Sabse achha run ab bhi `kpool` hai. Is T4 par fp32 mein batch 4 behtar nahi hai, aur tez
+  bhi bas thoda sa (1.48-1.56 vs batch 1 ke 1.36-1.50, host ke farak ke andar).
+
 ## Aage ke experiments (ek baar mein ek, har baar MiFID ke saath)
 
 - **Image pool** (`pool.py`, ho gaya): D ko 50 purani fake images ke buffer se train
@@ -859,3 +933,32 @@ k = 32/96 par values 0.9-1.9 hain, yaani wahan koi peak nahi.
     2. Dots: MiFID ke sabse achhe epoch ke 6 k = 64/128 ratios, pool e027 (7.8, 10.2,
        25.5, 60.0, 33.2, 426.3) se. Kam se kam 4 ratios pool ke aadhe se neeche ho toh
        "kam", dugne se upar ho toh "zyada", baaki sab "barabar". **Prediction: kam.**
+- **Batch size, Kaggle T4, `kbatch54k`** (2026-12-19; ho gaya, nateeja upar Results mein:
+  mean MiFID 103.58, kpool se 9.48 kharab). Sawaal: kpool ki 54k images par
+  batch 4 (lr wahi 2e-4, updates 4 guna kam) se MiFID behtar hota hai ya kharab?
+  - Pehle do sawaal the: A (wahi ~11 h, kya zyada images train hongi?) aur B (wahi 54k
+    images). Speed probe ne A khatam kar diya.
+  - Probe (`train.py --batch`, git 85f3d66, code dataset v2; output `runs/kprobe4`):
+
+    | batch | run | it/s | images/s | peak GiB |
+    |---|---|---|---|---|
+    | 1 | kpool / kspeed / kpool30 | 1.36 / 1.43 / 1.50 | 1.36-1.50 | |
+    | 4 | kprobe4 (v6, 300 steps) | 0.37 | **1.48** | 8.88 |
+    | 8 | kprobe8 (v5) | | | OOM, pehle hi step par (14.54 of 14.56 GiB) |
+
+    - T4 batch 1 par hi poora busy hai (fp32, compute-bound). Batch 4 se images/s nahi
+      badhi, toh design ka "GPU khaali baitha hai" wala andaaza galat tha.
+    - B\* = 4: images/s batch 1 ke barabar hai, aur batch > 1 mein yahi akela fit hota hai.
+    - v6 kai ghante QUEUED raha, phir cancel se pehle hi chal gaya.
+  - A ka E = floor(10.5 × 3600 × 0.37 / 1000) = 13, jo 16 se kam hai. `--steps 500` se
+    E = 27: 27 × 500 × 4 = 54,000 images aur 13,500 updates, bilkul B jitne. Toh A aur B
+    ek hi run hain, aur sirf B chalega (faisla 2026-12-19). `kbatch` run nahi hoga.
+  - Run: `kaggle_train/kernel.py` mein `ARGS = ["--name", "kbatch54k", "--pool", "50",
+    "--batch", "4", "--epochs", "54", "--decay-from", "27", "--steps", "250"]`, phir
+    `kaggle kernels push -p kaggle_train` (13,500 steps / 0.37 ≈ 10.1 h + saves, timeout
+    11.5 h). Har epoch 1000 images, aur lr schedule images ke hisaab se kpool jaisa.
+    Score: `caffeinate -ims sh score_epochs.sh kbatch54k 46 47 48 49 50 51 52 53`, phir
+    `track.py` (MLflow run `kbatch54k`).
+  - Prediction (2026-12-19, run se pehle), criteria numbers aane se pehle tay: MiFID,
+    e46-53 ka mean, kpool ke 94.10 se, band ±6 (kpool30 wala shor): behtar < 88.10,
+    barabar 88.10-100.10, kharab > 100.10. **Prediction: behtar.**
