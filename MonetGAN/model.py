@@ -33,6 +33,16 @@ class UPSAMPLE(StrEnum):
         return f"{self.__class__.__name__}({self.value!r})"
 
 
+# What follows G's first conv (c7s1-64): "instance" is the paper's InstanceNorm,
+# "none" leaves it out (the first-norm experiment).
+class FIRST_NORM(StrEnum):
+    INSTANCE = auto()
+    NONE = auto()
+
+    def __repr__(self) -> str:
+        return f"{self.__class__.__name__}({self.value!r})"
+
+
 def norm(ch):
     """InstanceNorm without a learnable affine, as in the original CycleGAN code. Not
     BatchNorm: the batch size is 1, and style transfer needs per-image statistics."""
@@ -169,15 +179,30 @@ class Generator(nn.Module):
     256 -> 128 -> 64, 9 residual blocks at 64, then back up to 256. The last c7s1-3 has
     no norm or ReLU but a Tanh instead, so the output is in [-1, 1] like data.py.
 
-    upsample: how u128 and u64 double the size, one of UPSAMPLE."""
+    upsample: how u128 and u64 double the size, one of UPSAMPLE.
+    first_norm: "instance" (paper) or "none" (no InstanceNorm after c7s1-64), one of
+    FIRST_NORM."""
 
-    def __init__(self, ch=64, n_blocks=9, upsample: str = "transpose"):
+    def __init__(
+        self, ch=64, n_blocks=9, upsample: str = "transpose", first_norm: str = "instance"
+    ):
         upsample = UPSAMPLE(upsample)
+        first_norm = FIRST_NORM(first_norm)
         #  - Leave bias=True (the default) in the convs. InstanceNorm subtracts the mean,
         #    so the bias has no effect, but the original code has it, and the selftest's
         #    parameter count matches that.
 
         super().__init__()
+        self.first_norm = first_norm
+        # TODO(firstnorm): build c7s1-64 without its InstanceNorm when first_norm is
+        # FIRST_NORM.NONE. Hints:
+        #  - get_C_k already takes use_norm, for D's C64. get_C7s1_k_blocks can take the
+        #    same idea, passed for c7s1_k64 only (c7s1_k3 has no norm anyway).
+        #  - Keep the ReflectionPad2d, the Conv2d (with its bias, which now matters) and
+        #    the ReLU.
+        #  - Then delete this raise, and run python3 model.py --selftest.
+        if first_norm is FIRST_NORM.NONE:
+            raise NotImplementedError("TODO(firstnorm)")
 
         c7s1_k64 = get_C7s1_k_blocks(3, ch)
         c7s1_k3 = get_C7s1_k_blocks(ch, 3, last=True)
@@ -352,7 +377,54 @@ def selftest():
         "A 3x3 Conv2d has as many weights as a 3x3 ConvTranspose2d (in * out * 9, plus "
         "out for the bias), and Upsample, padding and InstanceNorm have none."
     )
-    print("resize upsampling OK\nmodel selftest OK")
+    print("resize upsampling OK")
+
+    # G's first layer without InstanceNorm (TODO(firstnorm)). InstanceNorm after a conv
+    # removes each channel's per-image mean and scale, so a block that ends in it can't
+    # tell a dark photo from a bright one. The default G is checked first, so we know
+    # this test can tell the two apart.
+    def n_in(m: nn.Module) -> int:
+        return sum(isinstance(x, nn.InstanceNorm2d) for x in m.modules())
+
+    x64 = torch.rand(1, 3, 64, 64) * 2 - 1
+    g_in = Generator()
+    assert g_in.first_norm == FIRST_NORM.INSTANCE, "internal check: default first_norm"
+    assert n_in(g_in.net[0]) == 1, "internal check: the default c7s1-64 has an InstanceNorm2d"
+    blind = (g_in.net[0](3 * x64) - g_in.net[0](x64)).abs().max().item()
+    assert blind < 0.05, "internal check: with InstanceNorm the first block ignores input scale"
+    try:
+        Generator(first_norm="batch")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("internal check: first_norm='batch' should raise ValueError")
+    try:
+        g0 = Generator(first_norm="none")
+    except NotImplementedError:
+        sys.exit(
+            "TODO(firstnorm): Generator(first_norm='none') is not built yet; see the "
+            "hints in Generator.__init__"
+        )
+    assert g0.first_norm == FIRST_NORM.NONE
+    assert n_in(g0.net[0]) == 0, "first_norm='none': c7s1-64 still has an InstanceNorm2d"
+    assert n_in(g0) == n_in(g_in) - 1, (
+        f"first_norm='none' should drop exactly one InstanceNorm2d, the first block's: "
+        f"{n_in(g0)} vs {n_in(g_in)}"
+    )
+    assert any(
+        isinstance(m, nn.ReLU) for m in g0.net[0].modules()
+    ), "keep the ReLU after the first conv"
+    seen = (g0.net[0](3 * x64) - g0.net[0](x64)).abs().max().item()
+    assert seen > 0.1, (
+        f"without the norm, tripling the input should change the first block's output, "
+        f"but it changed by only {seen:.4f}"
+    )
+    assert g0(x64).shape == x64.shape, f"Generator(first_norm='none') output {g0(x64).shape}"
+    assert n_params(g0) == 11_378_179, (
+        f"Generator(first_norm='none') has {n_params(g0):,} parameters, not 11,378,179. "
+        "InstanceNorm2d(affine=False) has none, and the conv keeps its bias."
+    )
+    print("first norm OK\nmodel selftest OK")
 
 
 if __name__ == "__main__":
