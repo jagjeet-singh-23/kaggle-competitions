@@ -89,7 +89,7 @@ def get_resnet(ch) -> ResnetBlock:
 
 #  - c7s1-k:
 def get_C7s1_k_blocks(
-    in_channels: int, out_channels: int, last: bool = False
+    in_channels: int, out_channels: int, last: bool = False, use_norm: bool = True
 ) -> nn.Module:
     # Why ConvTranspose2d doesn't work here:
     # that layer is for making the image bigger,
@@ -105,8 +105,10 @@ def get_C7s1_k_blocks(
     ]
     if last:
         layers.append(nn.Tanh())
-    else:
+    elif use_norm:
         layers += [norm(out_channels), nn.ReLU(True)]
+    else:
+        layers += [nn.ReLU(True)]
     return nn.Sequential(*layers)
 
 
@@ -184,7 +186,11 @@ class Generator(nn.Module):
     FIRST_NORM."""
 
     def __init__(
-        self, ch=64, n_blocks=9, upsample: str = "transpose", first_norm: str = "instance"
+        self,
+        ch=64,
+        n_blocks=9,
+        upsample: str = "transpose",
+        first_norm: str = "instance",
     ):
         upsample = UPSAMPLE(upsample)
         first_norm = FIRST_NORM(first_norm)
@@ -194,17 +200,9 @@ class Generator(nn.Module):
 
         super().__init__()
         self.first_norm = first_norm
-        # TODO(firstnorm): build c7s1-64 without its InstanceNorm when first_norm is
-        # FIRST_NORM.NONE. Hints:
-        #  - get_C_k already takes use_norm, for D's C64. get_C7s1_k_blocks can take the
-        #    same idea, passed for c7s1_k64 only (c7s1_k3 has no norm anyway).
-        #  - Keep the ReflectionPad2d, the Conv2d (with its bias, which now matters) and
-        #    the ReLU.
-        #  - Then delete this raise, and run python3 model.py --selftest.
-        if first_norm is FIRST_NORM.NONE:
-            raise NotImplementedError("TODO(firstnorm)")
-
-        c7s1_k64 = get_C7s1_k_blocks(3, ch)
+        # firstnorm: build c7s1-64 without its InstanceNorm when first_norm is FIRST_NORM.NONE.
+        use_norm = self.first_norm != FIRST_NORM.NONE
+        c7s1_k64 = get_C7s1_k_blocks(3, ch, use_norm=use_norm)
         c7s1_k3 = get_C7s1_k_blocks(ch, 3, last=True)
         d_ks: list[nn.Module] = [get_d_k(ch, 2 * ch), get_d_k(2 * ch, 4 * ch)]
         resnets: list[ResnetBlock] = [get_resnet(4 * ch) for _ in range(n_blocks)]
@@ -389,15 +387,21 @@ def selftest():
     x64 = torch.rand(1, 3, 64, 64) * 2 - 1
     g_in = Generator()
     assert g_in.first_norm == FIRST_NORM.INSTANCE, "internal check: default first_norm"
-    assert n_in(g_in.net[0]) == 1, "internal check: the default c7s1-64 has an InstanceNorm2d"
+    assert (
+        n_in(g_in.net[0]) == 1
+    ), "internal check: the default c7s1-64 has an InstanceNorm2d"
     blind = (g_in.net[0](3 * x64) - g_in.net[0](x64)).abs().max().item()
-    assert blind < 0.05, "internal check: with InstanceNorm the first block ignores input scale"
+    assert (
+        blind < 0.05
+    ), "internal check: with InstanceNorm the first block ignores input scale"
     try:
         Generator(first_norm="batch")
     except ValueError:
         pass
     else:
-        raise AssertionError("internal check: first_norm='batch' should raise ValueError")
+        raise AssertionError(
+            "internal check: first_norm='batch' should raise ValueError"
+        )
     try:
         g0 = Generator(first_norm="none")
     except NotImplementedError:
@@ -406,7 +410,9 @@ def selftest():
             "hints in Generator.__init__"
         )
     assert g0.first_norm == FIRST_NORM.NONE
-    assert n_in(g0.net[0]) == 0, "first_norm='none': c7s1-64 still has an InstanceNorm2d"
+    assert (
+        n_in(g0.net[0]) == 0
+    ), "first_norm='none': c7s1-64 still has an InstanceNorm2d"
     assert n_in(g0) == n_in(g_in) - 1, (
         f"first_norm='none' should drop exactly one InstanceNorm2d, the first block's: "
         f"{n_in(g0)} vs {n_in(g_in)}"
@@ -419,7 +425,9 @@ def selftest():
         f"without the norm, tripling the input should change the first block's output, "
         f"but it changed by only {seen:.4f}"
     )
-    assert g0(x64).shape == x64.shape, f"Generator(first_norm='none') output {g0(x64).shape}"
+    assert (
+        g0(x64).shape == x64.shape
+    ), f"Generator(first_norm='none') output {g0(x64).shape}"
     assert n_params(g0) == 11_378_179, (
         f"Generator(first_norm='none') has {n_params(g0):,} parameters, not 11,378,179. "
         "InstanceNorm2d(affine=False) has none, and the conv keeps its bias."
