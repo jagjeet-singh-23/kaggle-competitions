@@ -49,7 +49,8 @@ MAX_PARAMS = 100
 
 
 DEFAULTS = {"epochs": EPOCHS, "decay_from": DECAY_FROM, "steps": STEPS, "size": 256,
-            "pool": 0, "upsample": "transpose", "diffaug": "", "batch": 1}
+            "pool": 0, "upsample": "transpose", "diffaug": "", "batch": 1,
+            "first_norm": "instance"}
 LEGACY = {"pool": {"pool": 50}}  # pool predates config.json and used --pool 50
 
 NOTES = {
@@ -62,6 +63,8 @@ NOTES = {
     "kpool30": "machine control: pool's 30-epoch recipe on a Kaggle T4",
     "kbatch": "pool's recipe at a bigger batch, same ~11 h of T4 quota as kpool",
     "kbatch54k": "pool's recipe at a bigger batch, kpool's 54k image pairs",
+    "kpool2": "kpool's recipe again (a second seed), in the same Kaggle session as knoin1",
+    "knoin1": "kpool's recipe, G without InstanceNorm on its first layer (--first-norm none)",
 }
 
 
@@ -265,7 +268,7 @@ def selftest() -> None:
         root = Path(tmp)
         train.RUNS = root
         pool = root / "pool"
-        for d in (pool, pool / "G_pm", pool / "samples", root / "kb", root / "unscored"):
+        for d in (pool, pool / "G_pm", pool / "samples", root / "kb", root / "kn", root / "unscored"):
             d.mkdir(parents=True)
         (root / "._pool").write_text("")
         (pool / "mifid_epochs.txt").write_text("e027 MiFID 96.83\n")
@@ -276,6 +279,8 @@ def selftest() -> None:
         (kb / "mifid_epochs.txt").write_text("e000 MiFID 120.00\n")
         (kb / "config.json").write_text('{"name":"kb","batch":8,"steps":125,"smoke":false}')
         (kb / "CODE_VERSION").write_text("git: abc123\n")
+        # kn: first_norm set, but no scores yet, so scored_runs leaves it out
+        (root / "kn" / "config.json").write_text('{"name": "kn", "first_norm": "none"}')
 
         assert images_seen(0, 100, 1000, 1) == 100 and images_seen(2, 500, 1000, 8) == 20000
         pool8 = dict(zip(range(22, 30), [104.01, 107.41, 104.44, 99.44, 102.27, 96.83, 102.32, 97.23]))
@@ -287,6 +292,8 @@ def selftest() -> None:
         assert [p.name for p in scored_runs(root)] == ["kb", "pool"]
         assert params_of("pool")["pool"] == 50 and params_of("pool")["batch"] == 1
         assert params_of("kb")["batch"] == 8 and "smoke" not in params_of("kb") and "name" not in params_of("kb")
+        assert params_of("kb")["first_norm"] == "instance", "config.json from before --first-norm"
+        assert params_of("kn")["first_norm"] == "none"
         assert tags_of(kb, "kb")["machine"] == "Kaggle T4" and tags_of(kb, "kb")["git"] == "abc123"
         assert tags_of(pool, "pool")["machine"] == "Mac mini (MPS)"
         # duplicate (epoch, step) rows after a resume: the later row wins

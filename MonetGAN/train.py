@@ -13,7 +13,8 @@ Outputs, in runs/<name>/ (runs is a symlink to the SSD):
     G_pm/eNNN.pt      G_pm at that point (~45 MB). ckpt.pt only keeps the latest state,
                       and the best epoch is not necessarily the last: generate.py --epoch NNN
     config.json       the options of the latest start. generate.py and fft_check.py read
-                      --upsample from it to build the right G (base and pool predate it)
+                      --upsample and --first-norm from it to build the right G (base and
+                      pool predate it)
 
     python3 train.py --selftest
     python3 train.py --smoke                     # 64x64, 2 x 10 steps, fresh runs/smoke
@@ -31,6 +32,7 @@ import math
 import os
 import shutil
 import sys
+import tempfile
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -39,7 +41,7 @@ import torch
 import torch.nn.functional as F
 from data import Unpaired, images, load, resize
 from diffaug import DiffAugment, parse_policy
-from model import UPSAMPLE, Discriminator, Generator, init_weights
+from model import FIRST_NORM, UPSAMPLE, Discriminator, Generator, init_weights
 from pool import ImagePool
 from torch.types import Number
 from torch.utils.data import DataLoader
@@ -58,13 +60,16 @@ LOSSES = ("G", "D", "adv", "cyc", "id")
 
 
 def build(
-    ch=64, n_blocks=9, upsample: UPSAMPLE = UPSAMPLE.TRANSPOSE
+    ch=64,
+    n_blocks=9,
+    upsample: UPSAMPLE = UPSAMPLE.TRANSPOSE,
+    first_norm: FIRST_NORM = FIRST_NORM.INSTANCE,
 ) -> dict[str, torch.nn.Module]:
     """G_pm: photo -> Monet, G_mp: Monet -> photo. D_m: is a Monet real or made by G_pm;
     D_p: the same for photos."""
     return {
-        "G_pm": Generator(ch, n_blocks, upsample),
-        "G_mp": Generator(ch, n_blocks, upsample),
+        "G_pm": Generator(ch, n_blocks, upsample, first_norm),
+        "G_mp": Generator(ch, n_blocks, upsample, first_norm),
         "D_m": Discriminator(ch),
         "D_p": Discriminator(ch),
     }
@@ -78,8 +83,15 @@ def run_config(name: str) -> dict:
 
 
 def make_generator(name: str) -> Generator:
-    """An untrained G with the architecture runs/<name> used, ready for load_state_dict."""
-    return Generator(upsample=UPSAMPLE(run_config(name).get("upsample", "transpose")))
+    """An untrained G with the architecture runs/<name> used, ready for load_state_dict.
+    Runs from before --first-norm have no first_norm in config.json: they used
+    "instance". A wrong first_norm would load without any error, because
+    InstanceNorm2d(affine=False) has no parameters."""
+    cfg = run_config(name)
+    return Generator(
+        upsample=UPSAMPLE(cfg.get("upsample", "transpose")),
+        first_norm=FIRST_NORM(cfg.get("first_norm", "instance")),
+    )
 
 
 def optimizers(nets) -> dict[str, torch.optim.Adam]:
@@ -283,6 +295,13 @@ def main():
         help="how G doubles the size: transpose (paper) or resize (Upsample + Conv2d)",
     )
     ap.add_argument(
+        "--first-norm",
+        type=FIRST_NORM,
+        choices=list(FIRST_NORM),
+        default=FIRST_NORM.INSTANCE,
+        help="G's first layer (c7s1-64): instance (paper) or none (no InstanceNorm)",
+    )
+    ap.add_argument(
         "--diffaug",
         type=parse_policy,
         default="",
@@ -322,6 +341,14 @@ def main():
                 f"runs/{args.name} was trained with --upsample {trained}; resume with "
                 "the same, or pick a new --name"
             )
+        # A different first layer would load without any error (InstanceNorm2d has no
+        # parameters) and quietly mix two experiments.
+        trained = cfg.get("first_norm", "instance")
+        if trained != args.first_norm:
+            sys.exit(
+                f"runs/{args.name} was trained with --first-norm {trained}; resume with "
+                "the same, or pick a new --name"
+            )
         # A different policy would not crash, it would quietly mix two experiments.
         policy = cfg.get("diffaug", "")
         if policy != args.diffaug:
@@ -337,7 +364,7 @@ def main():
                 "the same, or pick a new --name"
             )
     (out / "config.json").write_text(json.dumps(vars(args), indent=2) + "\n")
-    nets = build(upsample=args.upsample)
+    nets = build(upsample=args.upsample, first_norm=args.first_norm)
     for net in nets.values():
         init_weights(net)
         net.to(device)
@@ -606,6 +633,33 @@ def selftest():
     else:
         assert p.shape == m.shape == (2, 3, 64, 64), f"make_loader: {p.shape}, {m.shape}"
         print("make_loader OK")
+    nets = build(first_norm=FIRST_NORM.NONE)
+    assert nets["G_pm"].first_norm == nets["G_mp"].first_norm == FIRST_NORM.NONE, (
+        "build() should pass first_norm to both generators")
+    assert build()["G_pm"].first_norm == FIRST_NORM.INSTANCE
+    # A knoin1 checkpoint loads into a default G without any error (InstanceNorm2d has
+    # no parameters), so make_generator must take the architecture from config.json.
+    saved = globals()["RUNS"]
+    with tempfile.TemporaryDirectory() as d:
+        globals()["RUNS"] = Path(d)
+        cfgs = {"old": None, "plain": {"upsample": "transpose"},
+                "noin": {"upsample": "resize", "first_norm": "none"}}
+        for name, cfg in cfgs.items():
+            (Path(d) / name).mkdir()
+            if cfg is not None:
+                (Path(d) / name / "config.json").write_text(json.dumps(cfg))
+        try:
+            assert make_generator("old").first_norm == FIRST_NORM.INSTANCE, "no config.json"
+            assert make_generator("plain").first_norm == FIRST_NORM.INSTANCE, (
+                "config.json without first_norm, i.e. every run before this flag")
+            g = make_generator("noin")
+            assert g.first_norm == FIRST_NORM.NONE
+            assert any(isinstance(m, torch.nn.Upsample) for m in g.modules()), (
+                "make_generator should still read upsample")
+            g.load_state_dict(Generator(upsample="resize", first_norm="none").state_dict())
+        finally:
+            globals()["RUNS"] = saved
+    print("first_norm wiring OK")
     print("diffaug wiring OK\ntrain selftest OK")
 
 
