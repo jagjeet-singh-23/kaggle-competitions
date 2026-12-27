@@ -962,3 +962,39 @@ k = 32/96 par values 1.0-1.8 hain, yaani wahan koi peak nahi.
   - Prediction (2026-12-19, run se pehle), criteria numbers aane se pehle tay: MiFID,
     e46-53 ka mean, kpool ke 94.10 se, band ±6 (kpool30 wala shor): behtar < 88.10,
     barabar 88.10-100.10, kharab > 100.10. **Prediction: behtar.**
+- **Do GPU, ek session: `kpool2` + `knoin1`** (2026-12-27). Kaggle ka T4 x2 do GPU deta
+  hai, aur quota session ke ghante ginta hai, GPU nahi. Isliye ek session mein do runs
+  chalenge, har GPU par ek. Sawaal: G ki pehli layer (c7s1-64) ke baad wali InstanceNorm
+  hata dein, toh MiFID behtar hota hai, barabar rehta hai ya kharab? InstanceNorm har
+  channel ka mean aur scale hata deti hai, toh pehla block photo ki brightness aur contrast
+  nahi dekh paata (`3·x` par bhi lagbhag wahi output). Saath wala `kpool2` kpool ki recipe
+  dobara chalata hai (naya seed), jisse seed ka shor bhi naapa jaata hai.
+  - Design: `docs/superpowers/specs/2026-12-20-monetgan-two-gpu-firstnorm-design.md`,
+    plan: `docs/superpowers/plans/2026-12-23-monetgan-two-gpu-firstnorm.md`. Code:
+    `model.py` mein `FIRST_NORM` aur `Generator(first_norm=...)` (layer ka badlaav user ne
+    likha), `train.py --first-norm` (config.json mein jaata hai, aur `make_generator` wahin
+    se padhta hai), aur `kaggle_train/kernel.py` ka `RUNS` (run i GPU i par chalta hai,
+    log ki har line ke aage `[<name>]`).
+  - Probe (kernel v8, code dataset v3, git a58f830; output `runs/kpair_a`,
+    `runs/kpair_b`), dono saath, 500-500 steps, `--pool 50`:
+
+    | run | GPU | first_norm | it/s (median) | peak GiB |
+    |---|---|---|---|---|
+    | kpair_a | 0, Tesla T4 | instance | 1.41 | 10.25 |
+    | kpair_b | 1, Tesla T4 | none | 1.39 | 10.16 |
+
+    - Dono 1.33 se upar hain, yaani woh speed jis par 54,000 steps 11.5 h ke timeout mein
+      khatam hote hain. Toh do runs ek doosre ko dheema nahi karte; kpool akele 1.36 par
+      chala tha.
+    - v8 69 min tak QUEUED raha, phir khud chal gaya (632 s GPU).
+  - Run: `kaggle_train/kernel.py` mein `RUNS = [["--name", "kpool2", "--pool", "50",
+    "--epochs", "54", "--decay-from", "27"], [wahi, `--name knoin1` aur
+    `"--first-norm", "none"` ke saath]]`, phir `kaggle kernels push -p kaggle_train`
+    (54,000 / 1.39 ≈ 10.8 h + saves, timeout 11.5 h). Score:
+    `caffeinate -ims sh score_epochs.sh kpool2 46 47 48 49 50 51 52 53`, `knoin1` ke liye
+    bhi wahi, phir `track.py` (MLflow runs `kpool2`, `knoin1`).
+  - Prediction (2026-12-27, run se pehle), criteria numbers aane se pehle tay: MiFID,
+    e46-53 ka mean. C = kpool (94.10) aur kpool2 ke mean ka average. knoin1: behtar
+    < C − 6, barabar C ± 6, kharab > C + 6. Agar seed ka gap |kpool2 − 94.10| 6 se zyada
+    nikla, toh ±6 ka band chhota tha, aur yeh faisla kamzor maana jaayega.
+    **Prediction: behtar (< C−6).**

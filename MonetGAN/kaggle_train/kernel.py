@@ -49,8 +49,8 @@ from typing import TextIO
 
 # train.py's arguments, one list per run; run i gets GPU i.
 RUNS = [
-    ["--name", "kpair_a", "--pool", "50", "--epochs", "1", "--steps", "500"],
-    ["--name", "kpair_b", "--pool", "50", "--epochs", "1", "--steps", "500",
+    ["--name", "kpool2", "--pool", "50", "--epochs", "54", "--decay-from", "27"],
+    ["--name", "knoin1", "--pool", "50", "--epochs", "54", "--decay-from", "27",
      "--first-norm", "none"],
 ]
 TIMEOUT_H = 11.5
