@@ -738,6 +738,87 @@ k = 32/96 par values 1.0-1.8 hain, yaani wahan koi peak nahi.
 - Sabse achha run ab bhi `kpool` hai. Is T4 par fp32 mein batch 4 behtar nahi hai, aur tez
   bhi bas thoda sa (1.48-1.56 vs batch 1 ke 1.36-1.50, host ke farak ke andar).
 
+**`kpool2` aur `knoin1`** (2026-12-28): ek hi Kaggle session (T4 x2, kernel v10, git
+a58f830, code dataset v3), dono runs saath, run i GPU i par. Recipe dono ki kpool wali hai
+(`--pool 50 --epochs 54 --decay-from 27`). knoin1 mein `--first-norm none` bhi hai, yaani
+G ki pehli layer (c7s1-64) ke baad InstanceNorm nahi. Har epoch ka lr
+`2e-4 · min(1, (54 - e) / 27)` hai. MLflow: experiment `monetgan`, runs `kpool2`, `knoin1`.
+
+| epoch | 46 | 47 | 48 | 49 | 50 | 51 | 52 | 53 |
+|---|---|---|---|---|---|---|---|---|
+| kpool | 101.01 | 91.87 | 95.74 | 97.67 | 95.19 | 91.17 | 90.30 | **89.83** |
+| kpool2 (naya seed) | 96.06 | 96.95 | 99.40 | 97.55 | 96.51 | 97.95 | **93.98** | 95.14 |
+| knoin1 (pehli IN nahi) | 89.11 | **86.65** | 90.62 | 89.33 | 87.54 | 87.33 | 87.46 | 87.18 |
+
+| aakhri 8 epochs | kpool | kpool2 | knoin1 |
+|---|---|---|---|
+| sabse achha | 89.83 | 93.98 | **86.65** |
+| average | 94.10 | 96.69 | **88.15** |
+| sabse bura | 101.01 | 99.40 | 90.62 |
+| sd | 3.97 | 1.69 | 1.37 |
+| har epoch ka slope | -1.22 | -0.32 | -0.25 |
+| training ghante | 11.07 | 10.33 | 10.54 |
+| it/s | 1.36 (akela) | 1.45 | 1.43 |
+| D | 0.306 | 0.330 | 0.347 |
+| adv | 0.974 | 0.912 | 0.846 |
+| `cyc` | 0.184 | 0.177 | 0.113 |
+| `id` | 0.184 | 0.173 | 0.087 |
+
+- Seed ka gap: kpool2 96.69 aur kpool 94.10, yaani 2.59. Yeh ±6 ke andar hai, toh band
+  tika. Recipe aur GPU ka type wahi hain; farak seed aur host ka hai. Pehli baar sirf
+  seed ka shor naapa gaya, aur yeh kpool30 wale 5.50 (jisme machine bhi badli thi) se
+  aadha hai. Matlab ±6 ka band zyada savdhaan tha, chhota nahi.
+- Faisla: C = (94.10 + 96.69) / 2 = 95.40. knoin1 88.15 = C − 7.24, jo C − 6 = 89.40 se
+  neeche hai, toh **behtar**. Usi session ke kpool2 se 8.54 behtar hai, kpool se 5.95.
+  - Threshold se sirf 1.25 neeche hai, lekin epoch-wise farak saaf hai. knoin1 ke aathon
+    epochs kpool2 ke har epoch se behtar hain (knoin1 ka sabse bura 90.62, kpool2 ka
+    sabse achha 93.98). kpool ke sirf do epochs (e052 90.30, e053 89.83) knoin1 ke sabse
+    bure se behtar hain.
+  - Har taraf ek hi seed hai. 7.24 seed gap (2.59) ka ~2.8 guna hai, phir bhi doosra seed
+    hi ise pakka karega.
+- Kyun (andaaza, test nahi kiya): InstanceNorm ke bina pehla block photo ki brightness
+  aur contrast dekhta hai. `cyc` (0.113) aur `id` (0.087) kpool2 (0.177, 0.173) se kaafi
+  kam hain, toh G asli rang aur roshni zyada sahi lauta pata hai. adv kam (0.846) aur D
+  zyada (0.347) hai, yaani D ke liye fakes pakadna mushkil hua. Dar tha ki kam `id` ka
+  matlab "photo ke bahut kareeb" hoga, lekin MiFID mein yeh nahi dikha.
+- sd 1.37 aur slope -0.25: aakhri 8 epochs mein MiFID sapaat raha. kpool2 ka sd bhi 1.69
+  hai, toh kpool ka 3.97 wala uchhaal us run ke apne seed ka lagta hai, recipe ka nahi.
+- Do runs ek session mein: dono 1.43-1.45 it/s par chale (kpool akele 1.36, host ka
+  farak), aur ek session ke ~10.6 h quota mein do experiments ho gaye.
+- Queue: v9 60 min tak QUEUED raha aur cancel hua. v10 bhi 60 min se zyada QUEUED raha,
+  phir khud chal gaya, isliye live check nahi hua. Wahi jaanch download ke baad log aur
+  log.csv se ki gayi. Download do baar "Connection reset by peer" par toota, aur teesri
+  koshish mein poora aaya.
+- Scoring mein guard ne ek baar chetavni di (1924 MB < 2000 MB, 1/3), lekin roka nahi.
+
+FFT (`score_epochs.sh` ka fft_check, best epochs par; png `runs/kpool2/fft_spectra.png`,
+`runs/knoin1/fft_spectra.png`):
+
+| (ky, kx) | base e028 | pool e027 | kpool2 e052 | knoin1 e047 | kpool2 / pool | knoin1 / pool |
+|---|---|---|---|---|---|---|
+| (0, 64) | 3.3 | 7.8 | 2.6 | 3.2 | 0.33 | 0.41 |
+| (64, 0) | 4.2 | 10.2 | 2.6 | 3.4 | 0.25 | 0.33 |
+| (64, 64) | 11.0 | 25.5 | 10.9 | 3.9 | 0.43 | 0.15 |
+| (0, 128) | 39.8 | 60.0 | 10.1 | 77.5 | 0.17 | 1.29 |
+| (128, 0) | 45.4 | 33.2 | 15.7 | 30.9 | 0.47 | 0.93 |
+| (128, 128) | 33.4 | 426.3 | 65.1 | 86.6 | 0.15 | 0.20 |
+| geometric mean | 14.5 | 34.6 | 9.6 | 14.4 | | |
+| lr | | 4.0e-5 | 1.5e-5 | 5.2e-5 | | |
+
+k = 32/96 par values kpool2 mein 1.2-1.8 aur knoin1 mein 1.3-2.6 hain ((96, 0) par 2.6),
+yaani wahan koi bada peak nahi.
+
+- knoin1 mein k = 64 ke dots kam hain (3.2-3.9), lekin k = 128 ke zyada: (0, 128) par
+  77.5, jo pool se bhi upar hai. Geometric mean 14.4 hai, base (14.5) jitna; kpool2 ka 9.6.
+- Phir wahi baat: knoin1 ka MiFID sabse achha hai, jabki uska k = 128 grid kpool2 se
+  zyada hai. Grid aur MiFID saath nahi chalte.
+- Saavdhaani: yeh ek epoch ki tasveer hai, aur (128, ·) values ek epoch se doosre tak kai
+  guna uchhalti hain (kpool30 mein ek epoch mein 12 guna tak dekha).
+- Prediction pehle likhi gayi thi (2026-12-27, full push se pehle): knoin1 "behtar"
+  (< C − 6). Mean 88.15 hai, jo 89.40 se neeche hai. **Sahi.**
+- Sabse achha run ab `knoin1` hai (mean 88.15, best 86.65 e047). Aage ke runs mein
+  `--first-norm none` naya base banega ya nahi, yeh faisla user ka hai.
+
 ## Aage ke experiments (ek baar mein ek, har baar MiFID ke saath)
 
 - **Image pool** (`pool.py`, ho gaya): D ko 50 purani fake images ke buffer se train
@@ -962,3 +1043,40 @@ k = 32/96 par values 1.0-1.8 hain, yaani wahan koi peak nahi.
   - Prediction (2026-12-19, run se pehle), criteria numbers aane se pehle tay: MiFID,
     e46-53 ka mean, kpool ke 94.10 se, band ±6 (kpool30 wala shor): behtar < 88.10,
     barabar 88.10-100.10, kharab > 100.10. **Prediction: behtar.**
+- **Do GPU, ek session: `kpool2` + `knoin1`** (2026-12-27; ho gaya, nateeja upar Results
+  mein: knoin1 mean MiFID 88.15, C = 95.40 se 7.24 behtar). Kaggle ka T4 x2 do GPU deta
+  hai, aur quota session ke ghante ginta hai, GPU nahi. Isliye ek session mein do runs
+  chalenge, har GPU par ek. Sawaal: G ki pehli layer (c7s1-64) ke baad wali InstanceNorm
+  hata dein, toh MiFID behtar hota hai, barabar rehta hai ya kharab? InstanceNorm har
+  channel ka mean aur scale hata deti hai, toh pehla block photo ki brightness aur contrast
+  nahi dekh paata (`3·x` par bhi lagbhag wahi output). Saath wala `kpool2` kpool ki recipe
+  dobara chalata hai (naya seed), jisse seed ka shor bhi naapa jaata hai.
+  - Design: `docs/superpowers/specs/2026-12-20-monetgan-two-gpu-firstnorm-design.md`,
+    plan: `docs/superpowers/plans/2026-12-23-monetgan-two-gpu-firstnorm.md`. Code:
+    `model.py` mein `FIRST_NORM` aur `Generator(first_norm=...)` (layer ka badlaav user ne
+    likha), `train.py --first-norm` (config.json mein jaata hai, aur `make_generator` wahin
+    se padhta hai), aur `kaggle_train/kernel.py` ka `RUNS` (run i GPU i par chalta hai,
+    log ki har line ke aage `[<name>]`).
+  - Probe (kernel v8, code dataset v3, git a58f830; output `runs/kpair_a`,
+    `runs/kpair_b`), dono saath, 500-500 steps, `--pool 50`:
+
+    | run | GPU | first_norm | it/s (median) | peak GiB |
+    |---|---|---|---|---|
+    | kpair_a | 0, Tesla T4 | instance | 1.41 | 10.25 |
+    | kpair_b | 1, Tesla T4 | none | 1.39 | 10.16 |
+
+    - Dono 1.33 se upar hain, yaani woh speed jis par 54,000 steps 11.5 h ke timeout mein
+      khatam hote hain. Toh do runs ek doosre ko dheema nahi karte; kpool akele 1.36 par
+      chala tha.
+    - v8 69 min tak QUEUED raha, phir khud chal gaya (632 s GPU).
+  - Run: `kaggle_train/kernel.py` mein `RUNS = [["--name", "kpool2", "--pool", "50",
+    "--epochs", "54", "--decay-from", "27"], [wahi, `--name knoin1` aur
+    `"--first-norm", "none"` ke saath]]`, phir `kaggle kernels push -p kaggle_train`
+    (54,000 / 1.39 ≈ 10.8 h + saves, timeout 11.5 h). Score:
+    `caffeinate -ims sh score_epochs.sh kpool2 46 47 48 49 50 51 52 53`, `knoin1` ke liye
+    bhi wahi, phir `track.py` (MLflow runs `kpool2`, `knoin1`).
+  - Prediction (2026-12-27, run se pehle), criteria numbers aane se pehle tay: MiFID,
+    e46-53 ka mean. C = kpool (94.10) aur kpool2 ke mean ka average. knoin1: behtar
+    < C − 6, barabar C ± 6, kharab > C + 6. Agar seed ka gap |kpool2 − 94.10| 6 se zyada
+    nikla, toh ±6 ka band chhota tha, aur yeh faisla kamzor maana jaayega.
+    **Prediction: behtar (< C−6).**
